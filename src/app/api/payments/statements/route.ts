@@ -8,6 +8,7 @@ import { MAX_STATEMENT_BYTES, MAX_UPLOAD_PARTS, takeUploadParts, validUploadId }
 import { parseStatement } from "@/lib/mail/statementParse";
 import { readStatementWithAgent, statementAgentId } from "@/lib/mail/statementAgent";
 import { loadMatchContext, storeStatementLines } from "@/lib/mail/statementJobs";
+import { autoRecordBankLines } from "@/lib/mail/bankReconcile";
 import { createHash } from "node:crypto";
 import { storeAttachment } from "@/lib/mail/parse";
 import { getMailStore, mailStoreConfigured } from "@/lib/mail/store";
@@ -133,6 +134,11 @@ export async function POST(req: Request) {
     const store = getMailStore();
     const ctx = await loadMatchContext(store);
     const result = await storeStatementLines(store, lines, ctx, "upload", kept?.s3_key ? { name: file.name, sha256 } : null);
+    // Credits that clearly belong to one deal are recorded on it now; the rest wait in "Needs a deal".
+    const auto = await autoRecordBankLines(result.ids).catch((err) => {
+      console.warn("[payments/statements] auto-record failed", err instanceof Error ? err.message : err);
+      return { recorded: 0, checked: 0 };
+    });
     return NextResponse.json(
       {
         ok: true,
@@ -145,6 +151,7 @@ export async function POST(req: Request) {
         balanceCheck: usedAgent ? null : (parsed.balanceCheck ?? null),
         pagesRead,
         fileKept: Boolean(kept?.s3_key),
+        autoRecorded: auto.recorded,
         ...result,
       },
       { headers: NO_STORE },
