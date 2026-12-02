@@ -7,6 +7,8 @@ import { DealUpdateError } from "@/lib/trade/copilot/dealUpdates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Suggestions build the deal book, which can take a while on a cold server.
+export const maxDuration = 60;
 
 /**
  * GET /api/payments/bank-lines[?suggest=1] → { lines }: trade lines from bank statements and advices,

@@ -96,12 +96,23 @@ export function StatementUpload() {
   const [open, setOpen] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    // The lines come straight from the database (fast); the deal suggestions need the deal book,
+    // which takes a while on a cold server, so they follow in a second request.
+    const get = async (suggest: boolean) => {
+      const r = await fetch(`/api/payments/bank-lines${suggest ? "?suggest=1" : ""}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(String(r.status));
+      return ((await r.json()) as { lines?: Line[] }).lines || [];
+    };
     try {
-      const r = await fetch("/api/payments/bank-lines?suggest=1", { cache: "no-store" });
-      const j = (await r.json()) as { lines?: Line[] };
-      setLines(j.lines || []);
+      setLines(await get(false));
     } catch {
       setLines((l) => l || []);
+    }
+    try {
+      const withSuggestions = await get(true);
+      setLines(withSuggestions);
+    } catch {
+      // Keep the lines without suggestions; "Match to deal" still searches.
     }
   }, []);
 
