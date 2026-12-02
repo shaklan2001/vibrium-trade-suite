@@ -187,6 +187,55 @@ export async function dealsByReferences(refs: string[]): Promise<{ deal: DealUpd
     .map((x) => ({ deal: refOf(x.d), hits: x.hits }));
 }
 
+/**
+ * For recording a bank payment without a person: the one deal its references point to, or why
+ * there is none. Every reference the book knows must sit on that same deal (a PO on two deals, or
+ * POs spread over deals, needs a person), and every PO read from the payment must be on it.
+ * Returns the deal's buyer names and what is still owed on the matched POs, for the caller's checks.
+ */
+export async function bankPaymentDeal(refs: string[], pos: string[]): Promise<
+  | { ok: true; deal: DealUpdateDealRef; pos: string[]; buyers: string[]; outstanding: number | null; currency: string | null }
+  | { ok: false; why: string }
+> {
+  const norm = (r: string) => r.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const want = [...new Set(refs.map(norm).filter((r) => r.length >= 4))];
+  if (!want.length) return { ok: false, why: "No PO or invoice number in the payment details." };
+  const book = await getCopilotBook();
+  const holders = new Map<string, Deal[]>();
+  for (const d of book.deals) {
+    const mine = new Set(dealPos(d));
+    for (const r of want) if (mine.has(r)) holders.set(r, [...(holders.get(r) || []), d]);
+  }
+  if (!holders.size) return { ok: false, why: "None of the numbers in the payment are on a deal." };
+  const deals = [...new Set([...holders.values()].flat())];
+  if (deals.length > 1) return { ok: false, why: `The numbers in the payment are on ${deals.length} deals (${[...new Set(deals.map((d) => d.code))].slice(0, 3).join(", ")}).` };
+  const deal = deals[0]!;
+  const missing = [...new Set(pos.map(norm))].filter((p) => !holders.has(p));
+  if (missing.length) return { ok: false, why: `PO ${missing.join(", ")} is not on ${deal.code}.` };
+  const matched = [...holders.keys()];
+  const buyers = [
+    deal.po?.buyer,
+    deal.pi?.buyer,
+    ...deal.parties.filter((p) => p.role === "buyer").flatMap((p) => [p.company, p.name]),
+  ].filter((n): n is string => Boolean(n && n.trim()));
+  // The payment is booked on the deal's own POs. One that names only an invoice number goes on the
+  // deal's PO when it has just one.
+  const own = [...new Set([...(deal.mailboxPoNumbers || []), deal.po?.docNumber].filter((p): p is string => Boolean(p)).map(norm))];
+  let targets = matched.filter((r) => own.includes(r));
+  if (!targets.length) {
+    if (own.length !== 1) return { ok: false, why: `The payment names ${matched.join(", ")}, not a PO; pick the PO on ${deal.code}.` };
+    targets = own;
+  }
+  const ledger = await getPaymentLedger(book.deals).catch(() => null);
+  const orders = (ledger ? ordersForDeal(ledger, deal) : []).filter((o) => targets.includes(o.po));
+  // What is still owed, when every PO has a value to measure against.
+  const known = orders.filter((o) => o.outstanding != null && o.status !== "currency_mismatch");
+  const outstanding = known.length === targets.length ? known.reduce((s, o) => s + (o.outstanding || 0), 0) : null;
+  const ref = refOf(deal);
+  if (targets.some((p) => !dealPos(deal).includes(p))) return { ok: false, why: `PO ${targets.join(", ")} could not be checked on ${deal.code}.` };
+  return { ok: true, deal: ref, pos: targets, buyers, outstanding, currency: orders.find((o) => o.currency)?.currency || ref.currency };
+}
+
 /* ------------------------------------------------------------------ save */
 
 export class DealUpdateError extends Error {
@@ -264,14 +313,18 @@ function recordOf(r: MailRecord): DealUpdateRecord {
 const paymentId = (id: string) => `offmail:${id}`;
 
 /** `link.bankLineId`: the bank statement line this payment came from (set by bank reconciliation, never by the client). */
-export async function applyDealUpdate(input: DealUpdateInput, link: { bankLineId?: string } = {}): Promise<DealUpdateRecord> {
+export async function applyDealUpdate(
+  input: DealUpdateInput,
+  /** alsoPos: further POs on the same deal the payment covers; the ledger splits it by PO value. */
+  link: { bankLineId?: string; alsoPos?: string[]; auto?: boolean } = {},
+): Promise<DealUpdateRecord> {
   if (!mailStoreConfigured()) throw new DealUpdateError("No database is connected, so updates can't be saved.", 503);
   const store = getMailStore();
   const book = await getCopilotBook();
   const deal = book.byId.get(input.dealId) || findDealByRef(book.deals, input.dealId);
   if (!deal) throw new DealUpdateError("That deal is no longer in the book. Refresh and try again.", 404);
   const ref = refOf(deal);
-  if (input.payment && input.po && !ref.pos.includes(input.po.toUpperCase())) {
+  if (input.payment && input.po && !dealPos(deal).includes(input.po.toUpperCase().replace(/[^A-Z0-9]/g, ""))) {
     throw new DealUpdateError(`PO ${input.po} is not on ${deal.code}.`);
   }
 
@@ -305,7 +358,9 @@ export async function applyDealUpdate(input: DealUpdateInput, link: { bankLineId
       currency: p.currency,
       valueDate: p.date,
       reference: p.reference,
-      allocations: [{ po: input.po, invoice: null, amount: p.amount }],
+      allocations: link.alsoPos?.length
+        ? [input.po, ...link.alsoPos].map((po) => ({ po, invoice: null, amount: null }))
+        : [{ po: input.po, invoice: null, amount: p.amount }],
       summary: input.note || summary,
       confidence: 1,
       error: null,
@@ -349,7 +404,9 @@ export async function applyDealUpdate(input: DealUpdateInput, link: { bankLineId
       currency: input.payment.currency,
       summary:
         input.channel === "bank"
-          ? `${input.author} matched a bank advice to this deal: ${input.note || summary}`
+          ? link.auto
+            ? `A bank payment was recorded on this deal automatically: ${input.note || summary}`
+            : `${input.author} matched a bank advice to this deal: ${input.note || summary}`
           : `${input.author} logged this from ${input.channel === "other" ? "outside email" : input.channel}: ${input.note || summary}`,
       href: ref.href,
     }).catch(() => false);
@@ -399,7 +456,8 @@ export async function undoDealUpdate(id: string, by: string): Promise<DealUpdate
       delete rest.reconciled;
       delete rest.updateId;
       const pos = Array.isArray(rest.pos) && rest.poHow === "manual" ? [] : rest.pos;
-      await store.upsertRecords([{ kind: "bank_line", id: line.id, dealKey: null, data: { ...rest, pos, poHow: rest.poHow === "manual" ? null : rest.poHow }, createdAt: line.createdAt }]);
+      // noAuto: someone took it back, so it is never recorded automatically again.
+      await store.upsertRecords([{ kind: "bank_line", id: line.id, dealKey: null, data: { ...rest, pos, poHow: rest.poHow === "manual" ? null : rest.poHow, noAuto: true }, createdAt: line.createdAt }]);
     }
   }
   return recordOf({ ...hit, data });

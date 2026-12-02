@@ -22,6 +22,7 @@ import { ensureDocText } from "./docStore";
 import { refreshSignals } from "./signalStore";
 import { freshText } from "./inbox";
 import { processStatements } from "./statementJobs";
+import { autoRecordBankLines } from "./bankReconcile";
 import { markTakenFromMail, processNextActions, queueNextActions } from "./nextAction";
 import { ensureLearnedRoles } from "./learnedRolesStore";
 import { ocrEnabled, processOcr, startOcr, wantsOcr, wantsPaymentImageOcr } from "./ocr";
@@ -790,6 +791,10 @@ export async function runMailCycle(opts: {
     console.warn("[statements] round failed", err instanceof Error ? err.message : err);
     return null;
   });
+  // New bank credits that clearly belong to one deal are recorded on it (see autoRecordBankLines).
+  if (statements?.stored) {
+    await autoRecordBankLines().catch((err) => console.warn("[statements] auto-record failed", err instanceof Error ? err.message : err));
+  }
   // The key lists are internal; the cycle's response keeps the counts only.
   const connectionsOut = connections.map((c) => ({ ...c, touched_keys: undefined }));
   return { connections: connectionsOut, jobs, documents, ocr, payments, signals, nextActions, statements, job_counts: await store.jobCounts() };

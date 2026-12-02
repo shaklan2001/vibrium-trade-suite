@@ -45,6 +45,10 @@ export type BankLineRecord = {
   /** Set when someone matched the line to a deal (see src/lib/mail/bankReconcile.ts). */
   reconciled?: BankReconciliation | null;
   updateId?: string | null;
+  /** Set when someone undid a payment recorded from this line: it is never recorded automatically again. */
+  noAuto?: boolean;
+  /** Why the line was not recorded automatically (shown on the line). */
+  autoWhy?: string | null;
   /** The uploaded advice / statement in S3 ({prefix}/{sha256}/{name}, opened via /api/ingest-files). */
   file?: { name: string; sha256: string } | null;
 };
@@ -60,6 +64,8 @@ export type BankReconciliation = {
   amount: number | null;
   by: string;
   at: string;
+  /** Recorded without a person: one deal, the buyer paid, same currency, within what is owed. */
+  auto?: boolean;
 };
 
 const num = (s: string | undefined) => (s ? Number(s.replace(/,/g, "")) : NaN);

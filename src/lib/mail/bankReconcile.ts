@@ -4,15 +4,17 @@
  *   matched      the line was tied to a payment email at upload; that email is already in the ledger
  *   po_found     a PO was found (in the line or through a commission invoice); confirm to record it
  *   unmatched    nothing in the book names this payer; someone picks the deal
- *   recorded     someone confirmed the deal: the payment is on the PO ledger, a team note is
- *                added and the team is notified (the same path as Copilot's off-mail updates)
+ *   recorded     someone confirmed the deal, or it was recorded automatically (autoRecordBankLines:
+ *                one deal, the buyer paid, same currency, within what is owed): the payment is on
+ *                the PO ledger, a team note is added and the team is notified (the same path as
+ *                Copilot's off-mail updates)
  *   ignored      not a deal payment (a refund, an own-account transfer…)
  *
  * Recording reuses applyDealUpdate with channel "bank", so Undo in the Off-mail updates feed
  * or here takes the payment back and puts the line back to "needs a deal". Server only.
  */
 import { createHash } from "node:crypto";
-import { applyDealUpdate, dealsByReferences, DealUpdateError, searchDealsForUpdate, undoDealUpdate } from "@/lib/trade/copilot/dealUpdates";
+import { applyDealUpdate, bankPaymentDeal, dealsByReferences, DealUpdateError, searchDealsForUpdate, undoDealUpdate } from "@/lib/trade/copilot/dealUpdates";
 import type { DealUpdateDealRef, DealUpdateRecord } from "@/lib/trade/dealUpdate";
 import type { PaymentSide } from "./payments";
 import type { BankLineRecord, BankReconciliation } from "./statementJobs";
@@ -147,27 +149,42 @@ export async function reconcileBankLine(body: Record<string, unknown>): Promise<
   if (line.status === "matched") throw new DealUpdateError("This line already matches a payment email, which is on the ledger.", 409);
   const dealId = clean(body.dealId, 400);
   if (!dealId) throw new DealUpdateError("Pick the deal this payment is for.");
-  const po = clean(body.po, 60) || null;
   const credit = line.amountInr > 0;
-  const side = SIDES.has(body.side as PaymentSide) ? (body.side as PaymentSide) : credit ? "buyer" : "factory";
-  // The payer's invoice is for the gross amount; bank charges come off after it left them.
-  const basis = body.basis === "net" ? "net" : "gross";
-  const amount = basis === "gross" && line.gross ? line.gross : Math.abs(line.amountInr);
-  const author = clean(body.author, 80) || "team";
-  const extra = clean(body.note, 500);
+  return recordLine(rec, line, {
+    dealId,
+    po: clean(body.po, 60) || null,
+    alsoPos: [],
+    side: SIDES.has(body.side as PaymentSide) ? (body.side as PaymentSide) : credit ? "buyer" : "factory",
+    // The payer's invoice is for the gross amount; bank charges come off after it left them.
+    basis: body.basis === "net" ? "net" : "gross",
+    author: clean(body.author, 80) || "team",
+    extra: clean(body.note, 500),
+    auto: false,
+  });
+}
+
+async function recordLine(
+  rec: MailRecord,
+  line: BankLineView,
+  o: { dealId: string; po: string | null; alsoPos: string[]; side: PaymentSide; basis: "gross" | "net"; author: string; extra: string; auto: boolean },
+): Promise<{ line: BankLineView; update: DealUpdateRecord }> {
+  const { po, side, author } = o;
+  const credit = line.amountInr > 0;
+  const amount = o.basis === "gross" && line.gross ? line.gross : Math.abs(line.amountInr);
   const currency = line.currency || "INR";
   const facts = [
     line.party ? `${credit ? "From" : "To"} ${line.party}` : "",
     line.reference ? `bank ref ${line.reference}` : "",
+    o.alsoPos.length ? `covers POs ${[po, ...o.alsoPos].join(", ")}` : "",
     line.gross && line.charges ? `${currency} ${Math.abs(line.amountInr).toLocaleString("en-US", { minimumFractionDigits: 2 })} reached the account after ${line.charges.currency} ${line.charges.amount.toFixed(2)} bank charges` : "",
-    extra,
+    o.extra,
   ].filter(Boolean);
 
   const update = await applyDealUpdate(
     {
       id: updateIdOf(rec.id),
       type: "payment",
-      dealId,
+      dealId: o.dealId,
       po,
       channel: "bank",
       note: facts.join(". "),
@@ -182,7 +199,7 @@ export async function reconcileBankLine(body: Record<string, unknown>): Promise<
       },
       sourceText: line.particulars,
     },
-    { bankLineId: rec.id },
+    { bankLineId: rec.id, alsoPos: o.alsoPos, auto: o.auto },
   );
 
   const reconciled: BankReconciliation = {
@@ -196,10 +213,91 @@ export async function reconcileBankLine(body: Record<string, unknown>): Promise<
     amount: update.payment?.amount ?? amount,
     by: author,
     at: new Date().toISOString(),
+    auto: o.auto,
   };
-  const data: BankLineRecord = { ...storedOf(line), pos: po ? [po] : line.pos, poHow: po ? "manual" : line.poHow, reconciled, updateId: update.id };
+  const pos = o.auto ? line.pos : po ? [po] : line.pos;
+  const data: BankLineRecord = { ...storedOf(line), pos, poHow: o.auto ? line.poHow : po ? "manual" : line.poHow, reconciled, updateId: update.id, autoWhy: null };
   await saveLine(rec, data, update.dealKey);
   return { line: { ...data, id: rec.id, status: "recorded", suggestions: [] }, update };
+}
+
+/** Distinctive words of a company name ("Petrageous Designs Ltd." → petrageous, designs). */
+const nameWords = (s: string) =>
+  s
+    .toLowerCase()
+    .split(/[^a-z0-9&]+/)
+    .filter((w) => w.length >= 4 && !GENERIC.has(w));
+
+/** The payer on the advice is the deal's buyer: they share a distinctive name word. */
+export function payerIsBuyer(party: string | null | undefined, buyers: string[]): boolean {
+  if (!party) return false;
+  const mine = new Set(nameWords(party));
+  return buyers.some((b) => nameWords(b).some((w) => mine.has(w)));
+}
+
+/**
+ * Should this bank credit be recorded without a person? Yes only when every PO / invoice number in
+ * it is on one deal and the payer is that deal's buyer; and, when the deal has them, the currency is
+ * the deal's and the amount is no more than what is still owed on those POs (a part payment is fine).
+ * Many deals have no PO value yet: those two checks are skipped there, the first two never are.
+ * Anything else stays in "Needs a deal" with the reason.
+ */
+export async function autoMatchOf(line: BankLineView): Promise<
+  | { ok: true; dealId: string; po: string; alsoPos: string[] }
+  | { ok: false; why: string }
+> {
+  if (line.amountInr <= 0) return { ok: false, why: "Money sent out is matched by a person." };
+  const refs = [...line.pos, ...referenceNumbersOf(line.particulars || "")];
+  const hit = await bankPaymentDeal(refs, line.pos);
+  if (!hit.ok) return hit;
+  const code = hit.deal.code;
+  if (!payerIsBuyer(line.party, hit.buyers)) return { ok: false, why: line.party ? `${line.party} is not the buyer on ${code}.` : "The payer is not named." };
+  const currency = line.currency || "INR";
+  const dealCurrency = hit.currency || hit.deal.currency;
+  if (dealCurrency && dealCurrency.toUpperCase() !== currency.toUpperCase()) return { ok: false, why: `Paid in ${currency}; ${code} is in ${dealCurrency}.` };
+  const amount = line.gross || Math.abs(line.amountInr);
+  // A deal with no PO value yet has nothing to check the amount against: the deal and the payer settle it.
+  if (hit.outstanding != null) {
+    const money = (n: number) => `${currency} ${n.toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
+    if (hit.outstanding <= 0) return { ok: false, why: `${code} is already paid in full on ${hit.pos.join(", ")}.` };
+    if (amount > hit.outstanding * 1.02 + 1) return { ok: false, why: `${money(amount)} is more than the ${money(hit.outstanding)} still owed on ${code}.` };
+  }
+  const [po, ...alsoPos] = hit.pos;
+  return { ok: true, dealId: hit.deal.id, po: po!, alsoPos };
+}
+
+/**
+ * Record the open bank credits that clearly belong to one deal (see autoMatchOf), and note on
+ * the others why they need a person. Lines someone already undid are left alone.
+ */
+export async function autoRecordBankLines(ids?: string[]): Promise<{ recorded: number; checked: number }> {
+  if (!mailStoreConfigured()) return { recorded: 0, checked: 0 };
+  // With ids: those lines, plus open lines never checked yet (stored before this existed).
+  const want = ids ? new Set(ids) : null;
+  const yearAgo = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+  const rows = (await getMailStore().listRecords({ kind: "bank_line", limit: 5000 })).filter(
+    (r) => !r.data.duplicateOf && !r.data.noAuto && (!want || want.has(r.id) || r.data.autoWhy === undefined),
+  );
+  let recorded = 0;
+  let checked = 0;
+  for (const r of rows) {
+    const line = viewOf(r);
+    if ((line.status !== "po_found" && line.status !== "unmatched") || line.amountInr <= 0 || line.date < yearAgo) continue;
+    checked += 1;
+    const m = await autoMatchOf(line).catch((err) => ({ ok: false as const, why: err instanceof Error ? err.message : "Could not check." }));
+    if (m.ok) {
+      try {
+        await recordLine(r, line, { dealId: m.dealId, po: m.po, alsoPos: m.alsoPos, side: "buyer", basis: "gross", author: "Auto-match", extra: "Recorded automatically from the bank", auto: true });
+        recorded += 1;
+        continue;
+      } catch (err) {
+        await saveLine(r, { ...storedOf(line), autoWhy: err instanceof Error ? err.message : "Could not record." }, r.dealKey);
+        continue;
+      }
+    }
+    if (line.autoWhy !== m.why) await saveLine(r, { ...storedOf(line), autoWhy: m.why }, r.dealKey);
+  }
+  return { recorded, checked };
 }
 
 /** Not a deal payment: keep the line, out of the "needs a deal" list. */

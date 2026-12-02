@@ -2,6 +2,7 @@
  * Bank statement parser (uploaded PDF text, Excel / CSV rows, Finacle HTML).
  *   npx tsx scripts/test-statement-parse.ts
  */
+import { payerIsBuyer } from "../src/lib/mail/bankReconcile";
 import assert from "node:assert/strict";
 import { classifyBankLine } from "../src/lib/mail/bankStatement";
 import { parseLooseDate, parseStatement } from "../src/lib/mail/statementParse";
@@ -228,6 +229,15 @@ test("running balance: a line the next one cannot settle is counted, not changed
   const p = parseStatement({ text: t });
   assert.equal(p.balanceCheck!.unconfirmed, 1);
   assert.equal(p.lines[5]!.debit, 20000);
+});
+
+test("auto-record: the payer must share a distinctive name word with the deal's buyer", () => {
+  assert.equal(payerIsBuyer("ACME TRAVELS LTD.", ["Acme Travels Limited"]), true);
+  assert.equal(payerIsBuyer("SAMPLE INDUSTRIES PVT LTD", ["Sample Industries"]), true);
+  // Company-form and trade words alone are not a match.
+  assert.equal(payerIsBuyer("GLOBAL TRADING LTD", ["Global Trading Industries"]), false);
+  assert.equal(payerIsBuyer("OTHER CO", ["Acme Travels"]), false);
+  assert.equal(payerIsBuyer(null, ["Acme Travels"]), false);
 });
 
 console.log(`\n${passed} passed`);

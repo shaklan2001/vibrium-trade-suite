@@ -30,7 +30,9 @@ type Line = {
   file?: { name: string; sha256: string } | null;
   status: Status;
   suggestions: DealUpdateDealRef[];
-  reconciled?: { status: string; dealCode: string | null; href: string | null; po: string | null; side: string | null; amount: number | null; by: string; at: string } | null;
+  reconciled?: { status: string; dealCode: string | null; href: string | null; po: string | null; side: string | null; amount: number | null; by: string; at: string; auto?: boolean } | null;
+  /** Why it was not recorded automatically. */
+  autoWhy?: string | null;
 };
 
 type UploadResult = {
@@ -46,6 +48,8 @@ type UploadResult = {
   pagesRead?: { read: number; total: number } | null;
   /** Statements with a running balance: lines it could not confirm. */
   balanceCheck?: { agreed: number; corrected: number; unconfirmed: number } | null;
+  /** Credits recorded on their deal automatically. */
+  autoRecorded?: number;
 };
 
 type Tab = "open" | "recorded" | "matched" | "ignored";
@@ -140,6 +144,7 @@ export function StatementUpload() {
     let read = 0;
     let trade = 0;
     let again = 0;
+    let auto = 0;
     for (const [i, file] of files.entries()) {
       setProgress(`Reading ${i + 1} of ${files.length}: ${file.name}${file.size > PART_BYTES ? " (large scan, can take a minute or two)" : ""}`);
       try {
@@ -155,6 +160,7 @@ export function StatementUpload() {
           failed.push(`${file.name}: ${json.balanceCheck.unconfirmed} line${json.balanceCheck.unconfirmed === 1 ? "" : "s"} did not agree with the running balance; check ${json.balanceCheck.unconfirmed === 1 ? "it" : "them"} against the PDF.`);
         trade += json.tradeLines;
         again += json.alreadyStored;
+        auto += json.autoRecorded || 0;
         for (const id of json.ids || []) ids.add(id);
       } catch {
         failed.push(`${file.name}: upload failed, check your connection`);
@@ -169,7 +175,7 @@ export function StatementUpload() {
     await load();
     if (read) {
       setSummary(
-        `${read} file${read === 1 ? "" : "s"} read · ${ids.size} payment${ids.size === 1 ? "" : "s"}${again ? ` (${again} uploaded before)` : ""}${trade === 0 && !ids.size ? " · no trade payments in these files" : ""}.`,
+        `${read} file${read === 1 ? "" : "s"} read · ${ids.size} payment${ids.size === 1 ? "" : "s"}${again ? ` (${again} uploaded before)` : ""}${auto ? ` · ${auto} recorded on their deal automatically` : ""}${trade === 0 && !ids.size ? " · no trade payments in these files" : ""}.`,
       );
       toast.success(`${ids.size} bank payment${ids.size === 1 ? "" : "s"} read`);
       setTab("open");
@@ -193,7 +199,7 @@ export function StatementUpload() {
           </h3>
           <p className="mt-1 max-w-2xl text-xs text-zinc-500">
             Upload the HSBC credit / debit advice PDFs or bank statements, up to {MAX_FILES} at a time (scanned PDFs too). Each payment is matched to its payment email or PO. The ones we can&apos;t place wait under{" "}
-            <b>Needs a deal</b>: pick the deal, confirm, and the payment is recorded on the PO and the team is told. Each PDF is kept with the other documents. Salary, loan, tax and card lines are dropped.
+            <b>Needs a deal</b>: pick the deal, confirm, and the payment is recorded on the PO and the team is told. A credit whose POs are all on one deal, paid by that deal&apos;s buyer in its currency and within what is owed, is recorded automatically (Undo takes it back). Each PDF is kept with the other documents. Salary, loan, tax and card lines are dropped.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -369,9 +375,11 @@ function BankRow({ line, isNew, open, onToggle, onChanged }: { line: Line; isNew
                 line.reconciled.dealCode
               )}
               {line.reconciled.po ? ` · PO ${line.reconciled.po}` : ""}
-              {line.reconciled.side && line.reconciled.side !== "buyer" ? ` · ${SIDE_LABEL[line.reconciled.side as keyof typeof SIDE_LABEL]?.toLowerCase() || line.reconciled.side}` : ""} · by {line.reconciled.by}
+              {line.reconciled.side && line.reconciled.side !== "buyer" ? ` · ${SIDE_LABEL[line.reconciled.side as keyof typeof SIDE_LABEL]?.toLowerCase() || line.reconciled.side}` : ""}
+              {line.reconciled.auto ? " · recorded automatically" : ` · by ${line.reconciled.by}`}
             </p>
           ) : null}
+          {(line.status === "po_found" || line.status === "unmatched") && line.autoWhy ? <p className="br-why">Not recorded automatically: {line.autoWhy}</p> : null}
         </div>
         <div className="br-right">
           <span className={cn("br-amt", credit ? "br-amt-in" : "br-amt-out")}>

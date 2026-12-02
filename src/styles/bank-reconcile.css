@@ -136,6 +136,11 @@
 .br-file:hover {
   text-decoration: underline;
 }
+.br-why {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
 .br-done {
   display: flex;
   flex-wrap: wrap;
