@@ -29,7 +29,7 @@ import {
   KpiTile,
   ProvenanceList,
 } from "@/components/ops/command-center-ui";
-import { WarningGroups } from "@/components/ops/warning-groups";
+import { WindowedWarnings } from "@/components/ops/warning-windows";
 import { LocalBrief } from "@/components/ops/local-brief";
 import { groupWarnings } from "@/lib/trade/groupWarnings";
 import { NextActionStats } from "@/components/ops/next-action-stats";
@@ -358,7 +358,7 @@ export default function OperationsDashboardPage() {
                 {friendlyMailboxError(mailboxError)}
               </p>
             ) : null}
-            <WarningGroups groups={warningGroups} compact />
+            <WindowedWarnings rows={warnings} compact />
           </div>
         </Card>
       </div>

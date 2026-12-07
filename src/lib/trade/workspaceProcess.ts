@@ -2,6 +2,8 @@ import type { LucideIcon } from "lucide-react";
 import {
   Boxes,
   Building2,
+  Contact,
+  Factory,
   FileText,
   FolderOpen,
   Inbox,
@@ -17,6 +19,7 @@ import {
   Ship,
   Sparkles,
   Upload,
+  UserRound,
   Users,
   Workflow,
 } from "lucide-react";
@@ -88,6 +91,9 @@ export const GLOBAL_SIDEBAR_NAV: NavItem[] = [
   { href: "/mailbox", label: "Mailbox book", icon: Mail },
   { href: "/mailbox/connections", label: "Email connections", icon: Plug },
   { href: "/mailbox/people", label: "Team & deals", icon: Users },
+  { href: "/customers", label: "Customer 360", icon: Contact },
+  { href: "/vendors", label: "Vendor 360", icon: Factory },
+  { href: "/employees", label: "Employee 360", icon: UserRound },
 ];
 
 /** Paths that belong to the global sidebar (never process-gated). */

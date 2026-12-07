@@ -1087,3 +1087,17 @@ a.cc-chip:hover {
   .ops-pane { height: 34rem; }
 }
 .lb-queue { margin-bottom: 0.25rem; }
+
+/* Early warnings split by when they need action (Today / Next 7 days / This month). */
+.ww-tabs { display: inline-flex; gap: 0.25rem; padding: 0.2rem; margin-bottom: 0.6rem; border: 1px solid var(--line, #e4e4e7); border-radius: 0.6rem; background: var(--muted-bg, #eef5f8); }
+.ww-tab { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.65rem; border-radius: 0.45rem; font-size: 0.8rem; font-weight: 500; color: var(--muted, #52525b); background: transparent; border: 0; cursor: pointer; }
+.ww-tab:hover { color: var(--ink, #18181b); }
+.ww-tab.is-on { background: #fff; color: var(--ink, #18181b); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+.ww-count { min-width: 1.4rem; padding: 0 0.35rem; border-radius: 999px; font-size: 0.7rem; font-variant-numeric: tabular-nums; text-align: center; background: #fee2e2; color: #b91c1c; }
+.ww-tab:nth-child(2) .ww-count { background: #fef3c7; color: #a16207; }
+.ww-tab:nth-child(3) .ww-count { background: #e0f2fe; color: #0369a1; }
+.ww-count.is-zero { background: #f4f4f5; color: #a1a1aa; }
+.ww-summary { margin: 0 0 0.6rem; color: var(--muted, #71717a); font-size: 0.82rem; }
+.ww-empty { margin: 0.25rem 0 0.5rem; color: var(--muted, #71717a); font-size: 0.85rem; }
+.ww-compact { padding: 0.6rem 0.75rem 0; }
+.ww-compact .ww-tabs { margin-bottom: 0.4rem; }

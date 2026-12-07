@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { ArrowRight, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
-import type { WarningGroup } from "@/lib/trade/groupWarnings";
-import { WarningGroups } from "@/components/ops/warning-groups";
+import type { EarlyWarning } from "@/lib/trade/earlyWarnings";
+import { WindowedWarnings } from "@/components/ops/warning-windows";
 import type { AgingBucket } from "@/lib/trade/bookInsights";
 
 export type PillTone = "flat" | "good" | "warn" | "bad" | "info";
@@ -160,15 +160,15 @@ export function MorningBrief({
 /* ── Priority list (early warnings) ───────────────────────────────────── */
 
 export function PriorityList({
-  groups,
+  warnings,
   limit,
   total,
   critical,
   loading,
   error,
 }: {
-  /** Warnings already grouped by issue (see groupWarnings). */
-  groups: WarningGroup[];
+  /** Every open warning; split here into Today / Next 7 days / This month. */
+  warnings: EarlyWarning[];
   limit: number;
   total: number;
   /** Critical count across all warnings, not just the rows shown. */
@@ -189,17 +189,11 @@ export function PriorityList({
           {error}
         </p>
       ) : null}
-      {loading && !groups.length ? <p className="cc-empty">Checking the book…</p> : null}
-      {!loading && !error && !groups.length ? (
+      {loading && !warnings.length ? <p className="cc-empty">Checking the book…</p> : null}
+      {!loading && !error && !warnings.length ? (
         <p className="cc-empty">Nothing needs you right now.</p>
       ) : null}
-      {groups.length ? (
-        <p className="wg-summary">
-          {total.toLocaleString()} warnings come down to {groups.length} issue
-          {groups.length === 1 ? "" : "s"}.
-        </p>
-      ) : null}
-      <WarningGroups groups={groups} limit={limit} />
+      {warnings.length ? <WindowedWarnings rows={warnings} limit={limit} /> : null}
     </section>
   );
 }

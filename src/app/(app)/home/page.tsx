@@ -20,7 +20,6 @@ import { useTradeStore } from "@/lib/trade/store";
 import { useVisibleDeals } from "@/lib/trade/useVisibleDeals";
 import { filterDealsByCommercialModel } from "@/lib/trade/commercialModel";
 import { collectEarlyWarnings } from "@/lib/trade/earlyWarnings";
-import { groupWarnings } from "@/lib/trade/groupWarnings";
 import { companyPulse } from "@/lib/trade/opsIntelligence";
 import { buildCashExposureReport } from "@/lib/trade/cashExposure";
 import {
@@ -123,7 +122,6 @@ export default function CommandCenterHubPage() {
 
   const bookLoading = mailboxStatus === "idle" || mailboxStatus === "loading";
   const critical = warnings.filter((w) => w.severity === "critical").length;
-  const warningGroups = groupWarnings(warnings);
   const overdueLines = insights.overdueAging.reduce((n, b) => n + b.count, 0);
   const dateLabel = now
     ? now.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
@@ -307,16 +305,16 @@ export default function CommandCenterHubPage() {
         </div>
         <div>
           <PriorityList
-            groups={warningGroups}
+            warnings={warnings}
             limit={PRIORITY_LIMIT}
             total={warnings.length}
             critical={critical}
             loading={false}
             error={mailboxStatus === "error" && mailboxError ? friendlyMailboxError(mailboxError) : null}
           />
-          {warningGroups.length > PRIORITY_LIMIT ? (
+          {warnings.length ? (
             <Link href="/operations" className="cc-inline-link cc-more">
-              See all {warningGroups.length} issues
+              See all warnings in Operations
               <ArrowRight className="h-3 w-3" aria-hidden />
             </Link>
           ) : null}
