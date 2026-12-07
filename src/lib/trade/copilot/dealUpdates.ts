@@ -145,7 +145,7 @@ async function balanceDue(book: CopilotBook, dealId: string, po: string | null) 
   const order = (po && orders.find((o) => o.po === po.toUpperCase().replace(/[^A-Z0-9]/g, ""))) || orders[0];
   const fmt = (n: number, c: string | null) => formatMoney(n, c);
   if (order?.outstanding != null && order.outstanding > 0) {
-    const value = order.poValue || order.factoryValue || order.invoiced;
+    const value = order.basisValue;
     return {
       amount: Math.round(order.outstanding * 100) / 100,
       currency: order.currency,

@@ -8,7 +8,9 @@
  *                one deal, the buyer paid, same currency, within what is owed): the payment is on
  *                the PO ledger, a team note is added and the team is notified (the same path as
  *                Copilot's off-mail updates)
- *   ignored      not a deal payment (a refund, an own-account transfer…)
+ *   ignored      not a deal payment (a refund, an own-account transfer…) — older lines; new ones get a head
+ *   expense      not a deal payment, put under an expense head (travel, salary, personal…), maybe charged to a deal
+ *   to_tag       a non-trade line (salary, card, personal, vendors outside the book) still waiting for its head
  *
  * Recording reuses applyDealUpdate with channel "bank", so Undo in the Off-mail updates feed
  * or here takes the payment back and puts the line back to "needs a deal". Server only.
@@ -16,12 +18,16 @@
 import { createHash } from "node:crypto";
 import { applyDealUpdate, bankPaymentDeal, dealsByReferences, DealUpdateError, searchDealsForUpdate, undoDealUpdate } from "@/lib/trade/copilot/dealUpdates";
 import type { DealUpdateDealRef, DealUpdateRecord } from "@/lib/trade/dealUpdate";
+import { getCopilotBook } from "@/lib/trade/copilot/book";
+import { findDealByRef, shortDealHref } from "@/lib/trade/dealLink";
+import type { Deal } from "@/types/trade";
+import { isExpenseHead } from "./expenseHeads";
 import type { PaymentSide } from "./payments";
 import type { BankLineRecord, BankReconciliation } from "./statementJobs";
 import { adviceFields } from "./statementJobs";
 import { getMailStore, mailStoreConfigured, type MailRecord } from "./store";
 
-export type BankLineStatus = "matched" | "po_found" | "unmatched" | "recorded" | "ignored";
+export type BankLineStatus = "matched" | "po_found" | "unmatched" | "recorded" | "ignored" | "expense" | "to_tag";
 
 export type BankLineView = BankLineRecord & {
   id: string;
@@ -41,7 +47,9 @@ const updateIdOf = (lineId: string) => {
 
 function statusOf(d: BankLineRecord): BankLineStatus {
   if (d.reconciled?.status === "recorded") return "recorded";
+  if (d.expense) return "expense";
   if (d.reconciled?.status === "ignored") return "ignored";
+  if (d.trade === false) return "to_tag";
   if (d.emailId) return "matched";
   if (d.pos?.length) return "po_found";
   return "unmatched";
@@ -313,14 +321,47 @@ export async function ignoreBankLine(id: string, by: string): Promise<BankLineVi
   return { ...data, id: rec.id, status: "ignored", suggestions: [] };
 }
 
-/** Undo: a recorded line's payment is taken back (via the deal update); an ignored line is reopened. */
+/**
+ * Put a line under an expense head (not a deal payment), optionally charged to a deal.
+ * A line recorded as a deal payment must be undone first.
+ */
+export async function tagBankLine(body: Record<string, unknown>): Promise<BankLineView> {
+  const rec = await loadLine(typeof body.id === "string" ? body.id : "");
+  const line = viewOf(rec);
+  if (line.status === "recorded") throw new DealUpdateError("This line is recorded as a deal payment. Undo it first.", 409);
+  if (line.status === "matched") throw new DealUpdateError("This line matches a payment email, which is on the ledger.", 409);
+  if (!isExpenseHead(body.head)) throw new DealUpdateError("Pick an expense head.", 400);
+  let deal: Deal | null = null;
+  if (typeof body.dealId === "string" && body.dealId) {
+    const book = await getCopilotBook();
+    deal = book.byId.get(body.dealId) || findDealByRef(book.deals, body.dealId) || null;
+    if (!deal) throw new DealUpdateError("That deal was not found.", 404);
+  }
+  const data: BankLineRecord = {
+    ...storedOf(line),
+    reconciled: null,
+    expense: {
+      head: body.head,
+      dealId: deal?.id ?? null,
+      dealCode: deal?.code ?? null,
+      href: deal ? shortDealHref(deal) : null,
+      note: clean(body.note, 300) || null,
+      by: clean(body.by, 80) || "team",
+      at: new Date().toISOString(),
+    },
+  };
+  await saveLine(rec, data, deal?.id ?? null);
+  return { ...data, id: rec.id, status: "expense", suggestions: [] };
+}
+
+/** Undo: a recorded line's payment is taken back (via the deal update); an ignored or tagged line is reopened. */
 export async function reopenBankLine(id: string, by: string): Promise<BankLineView> {
   const rec = await loadLine(id);
   const line = viewOf(rec);
   if (line.status === "recorded" && line.updateId) {
     await undoDealUpdate(line.updateId, clean(by, 80) || "team");
-  } else if (line.status === "ignored") {
-      await saveLine(rec, { ...storedOf(line), reconciled: null }, null);
+  } else if (line.status === "ignored" || line.status === "expense") {
+    await saveLine(rec, { ...storedOf(line), reconciled: null, expense: null }, null);
   }
   const [fresh] = (await getMailStore().listRecords({ kind: "bank_line", limit: 5000 })).filter((r) => r.id === id);
   return viewOf(fresh || rec);

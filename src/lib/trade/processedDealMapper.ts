@@ -15,7 +15,7 @@ import { preferredStage } from "@/lib/mail/agentStage";
 import { mailHref } from "@/lib/mail/mailLink";
 import { EUR_TO_USD, GBP_TO_USD, USD_TO_INR } from "./currencyDisplay";
 import { cleanPoNumbers, dealCodeFor, poNumbersIn } from "./dealReference";
-import { documentSide, isNonCommercialFile, isTraderParty } from "./documentSide";
+import { documentSide, isInvoiceDoc, isNonCommercialFile, isTraderParty } from "./documentSide";
 import { ingestFileOpenUrl } from "./ingestFiles";
 import { isLocalChargesNarrative } from "./localCharges";
 
@@ -786,14 +786,7 @@ export type DealDocumentRow = {
   result?: unknown;
 };
 
-const INVOICE_NAME_RE = /\b(commercial\s+invoice|comm\.?\s*inv|tax\s+invoice|invoice|inv)\b/i;
-const PROFORMA_NAME_RE = /\b(pro\s*-?\s*forma|performa|pi)\b/i;
 const REVISION_NAME_RE = /\b(revised|revision|rev\.?\s*\d*|final|amended|updated)\b/i;
-
-function isInvoiceDoc(doc: CommercialDocument) {
-  const name = doc.fileName || "";
-  return INVOICE_NAME_RE.test(name) && !PROFORMA_NAME_RE.test(name);
-}
 
 function sentAtFor(name: string | undefined, evidence: EvidencePayload) {
   if (!name) return undefined;

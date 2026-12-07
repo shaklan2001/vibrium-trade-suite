@@ -13,6 +13,7 @@ import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getCopilotBook } from "@/lib/trade/copilot/book";
 import { buildInvoiceRegister, commissionInvoices } from "@/lib/trade/invoiceRegister";
 import { isBankStatementMail, matchStatement, parseFinacleStatement, type BankLine, type CommissionInvoice } from "./bankStatement";
+import { headForKind, type ExpenseTag } from "./expenseHeads";
 import { attachmentBucket } from "./parse";
 import type { MailRecord, MailStore } from "./store";
 import type { StoredAttachment } from "./types";
@@ -51,6 +52,10 @@ export type BankLineRecord = {
   autoWhy?: string | null;
   /** The uploaded advice / statement in S3 ({prefix}/{sha256}/{name}, opened via /api/ingest-files). */
   file?: { name: string; sha256: string } | null;
+  /** false: not a trade line (salary, card, personal, vendors outside the book…), kept to track where money went. */
+  trade?: boolean;
+  /** The expense head this line was put under (src/lib/mail/expenseHeads.ts); null while it waits to be tagged. */
+  expense?: ExpenseTag | null;
 };
 
 export type BankReconciliation = {
@@ -154,7 +159,11 @@ export async function loadMatchContext(store: MailStore): Promise<MatchContext> 
   return { known, stored, byRef, partyNames, entries, refText, invoices };
 }
 
-/** Match the trade lines of one statement and store them. Salary, loan, tax, card and personal lines are counted and dropped. */
+/**
+ * Match the trade lines of one statement and store them. The other lines (salary, loan, tax, card,
+ * personal, vendors outside the book) are stored too, as non-trade lines, so every rupee can be put
+ * under an expense head; the ones the bank text settles get their head now.
+ */
 export async function storeStatementLines(
   store: MailStore,
   lines: BankLine[],
@@ -172,6 +181,8 @@ export async function storeStatementLines(
   const seen = lines.map(existing);
   const fresh = lines.filter((_, i) => !seen[i]);
   const matches = matchStatement(fresh, ctx.entries, ctx.refText, ctx.partyNames, ctx.invoices);
+  const traded = new Set(matches.map((m) => m.line));
+  const rest = fresh.filter((l) => !traded.has(l));
   const rows = matches.map((m) => {
     const data: BankLineRecord = {
       date: m.line.date,
@@ -196,6 +207,37 @@ export async function storeStatementLines(
     if (k) ctx.byRef.set(k, lineId(m.line));
     return { kind: "bank_line" as const, id: lineId(m.line), dealKey: null, data: data as unknown as Record<string, unknown>, createdAt: new Date(`${m.line.date}T00:00:00Z`).toISOString() };
   });
+  const at = new Date().toISOString();
+  const expenseRows = rest
+    .filter((l) => l.credit || l.debit)
+    .map((l) => {
+      const head = headForKind(l.kind);
+      const data: BankLineRecord = {
+        date: l.date,
+        kind: l.kind,
+        amountInr: l.credit || -l.debit,
+        reference: l.reference ?? null,
+        particulars: l.particulars.slice(0, 240),
+        emailId: null,
+        emailHow: null,
+        pos: [],
+        poHow: null,
+        invoiceNo: null,
+        currency: l.currency || "INR",
+        source,
+        ...adviceFields(l.particulars),
+        reconciled: null,
+        updateId: null,
+        file,
+        trade: false,
+        expense: head ? { head, dealId: null, dealCode: null, href: null, note: null, by: "bank text", at, auto: true } : null,
+      };
+      ctx.known.add(lineId(l));
+      const k = refKey(l.reference, l.date, l.credit || l.debit);
+      if (k) ctx.byRef.set(k, lineId(l));
+      return { kind: "bank_line" as const, id: lineId(l), dealKey: null, data: data as unknown as Record<string, unknown>, createdAt: new Date(`${l.date}T00:00:00Z`).toISOString() };
+    });
+  const expenseIds = new Set(expenseRows.map((r) => r.id));
   // Uploaded again: a line stored before payer / gross / the file were kept gets them now (its match is untouched).
   const refreshed = lines.flatMap((l, i) => {
     const old = seen[i] ? ctx.stored.get(seen[i]!) : undefined;
@@ -207,15 +249,19 @@ export async function storeStatementLines(
     const fields = f && (f.gross != null || f.party) ? { ...f, particulars: l.particulars.slice(0, 240) } : {};
     return [{ kind: "bank_line" as const, id: old.id, dealKey: old.dealKey, data: { ...old.data, ...fields, ...(needFile ? { file } : {}) }, createdAt: old.createdAt }];
   });
-  if (rows.length || refreshed.length) await store.upsertRecords([...rows, ...refreshed]);
+  if (rows.length || refreshed.length || expenseRows.length) await store.upsertRecords([...rows, ...refreshed, ...expenseRows]);
+  const isTradeId = (id: string) => !expenseIds.has(id) && ctx.stored.get(id)?.data.trade !== false;
   return {
     /** Every line of this file that is a stored trade line (new or from an earlier upload). */
-    ids: [...new Set(lines.map((l, i) => seen[i] || lineId(l)).filter((id) => ctx.known.has(id)))],
+    ids: [...new Set(lines.map((l, i) => seen[i] || lineId(l)).filter((id) => ctx.known.has(id) && isTradeId(id)))],
+    /** Lines of this file kept as non-trade lines (expenses), new this time. */
+    expenseLines: expenseRows.length,
+    expenseUntagged: expenseRows.filter((r) => !(r.data as BankLineRecord).expense).length,
     lines: lines.length,
     alreadyStored: lines.length - fresh.length,
     tradeLines: matches.length,
     stored: rows.length,
-    dropped: fresh.length - matches.length,
+    dropped: rest.length - expenseRows.length,
     matchedToEmail: matches.filter((m) => m.email).length,
     matchedToPo: matches.filter((m) => m.pos.length).length,
     trade: matches.map((m) => ({

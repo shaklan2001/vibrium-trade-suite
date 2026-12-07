@@ -5,7 +5,7 @@
  */
 import { getMailStore, mailStoreConfigured } from "@/lib/mail/store";
 import type { PaymentEntry } from "@/lib/mail/payments";
-import { buildPaymentLedger, ordersForDeal, type OrderLedger, type PaymentLedger } from "@/lib/trade/paymentLedger";
+import { BASIS_LABELS, buildPaymentLedger, ordersForDeal, type OrderLedger, type PaymentLedger } from "@/lib/trade/paymentLedger";
 import type { Deal } from "@/types/trade";
 import { applyLedgerToDeals } from "@/lib/trade/ledgerApply";
 import type { CopilotBook } from "./book";
@@ -37,7 +37,7 @@ const money = (n: number | null | undefined, ccy?: string | null) =>
   n == null ? "amount n/a" : `${ccy || ""} ${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`.trim();
 
 const STATUS: Record<OrderLedger["status"], string> = {
-  no_value: "PO value not on record",
+  no_value: "no PO, PI or invoice value on record",
   unpaid: "nothing paid yet",
   part_paid: "part paid",
   paid: "paid in full",
@@ -57,14 +57,10 @@ export function paymentLines(ledger: PaymentLedger, deal: Deal): string[] {
   for (const o of ordersForDeal(ledger, deal).slice(0, 4)) {
     const c = o.currency;
     out.push(
-      `- Payments PO ${o.po} (from payment emails): ${STATUS[o.status]}` +
-        (o.poValue
-          ? ` · PO value ${money(o.poValue, c)}`
-          : o.basis === "factory_invoice"
-            ? ` · factory invoice ${money(o.factoryValue, c)}`
-            : o.invoiced
-              ? ` · invoiced (payment requests) ${money(o.invoiced, c)}`
-              : "") +
+      `- Payments PO ${o.po} (${o.openedFromDocument && !o.lines.length ? "no payment mail yet" : "from payment emails"}): ${STATUS[o.status]}` +
+        (o.basis && o.basisValue
+          ? ` · ${BASIS_LABELS[o.basis]}${o.basisDoc?.number ? ` ${o.basisDoc.number}` : ""}${o.basisDoc?.side === "factory" && o.basis !== "po" ? " (factory)" : ""} ${money(o.basisValue, c)}`
+          : "") +
         ` · received ${money(o.buyer.received, c)}` +
         (o.buyer.sentUnconfirmed ? ` · sent, not yet confirmed ${money(o.buyer.sentUnconfirmed, c)}` : "") +
         (o.outstanding != null ? ` · outstanding ${money(Math.max(0, o.outstanding), c)}` : "") +
