@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { jsonError, NO_STORE } from "@/lib/mail/api";
 import { loadThread } from "@/lib/mail/inboxService";
-import { copilotRewrite } from "@/lib/mail/replyAgent";
+import { copilotRewrite, REPLY_PROMPT_VERSION } from "@/lib/mail/replyAgent";
 import { getMailStore, mailStoreConfigured } from "@/lib/mail/store";
 import type { InboxItem, ReplyDraft } from "@/lib/mail/inboxTypes";
 
@@ -32,7 +32,7 @@ async function logged(item: InboxItem, threadKey: string, draft: ReplyDraft): Pr
       message_id: item.mailbox.messageId,
       signer: item.signer,
       drafted_by: draft.by,
-      prompt_version: draft.by === "copilot" ? "v2" : null,
+      prompt_version: draft.by === "copilot" ? REPLY_PROMPT_VERSION : null,
       draft_body: draft.body,
     });
     return { ...draft, logId: id };

@@ -5,11 +5,12 @@ import Link from "next/link";
 import { ArrowDownLeft, ArrowUpRight, Check, FileText, FileUp, Landmark, RotateCcw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button, Card } from "@/components/ui/primitives";
+import { EXPENSE_HEAD_LABELS, EXPENSE_HEADS, totalsByHead, type ExpenseHead, type ExpenseTag } from "@/lib/mail/expenseHeads";
 import { SIDE_LABEL, type DealUpdateDealRef, type DealUpdateRecord } from "@/lib/trade/dealUpdate";
 import { emitDealUpdatesChanged, onDealUpdatesChanged, rememberAuthor, storedAuthor } from "@/lib/trade/dealUpdateEvents";
 import { cn } from "@/lib/utils";
 
-type Status = "matched" | "po_found" | "unmatched" | "recorded" | "ignored";
+type Status = "matched" | "po_found" | "unmatched" | "recorded" | "ignored" | "expense" | "to_tag";
 
 type Line = {
   id: string;
@@ -33,6 +34,9 @@ type Line = {
   reconciled?: { status: string; dealCode: string | null; href: string | null; po: string | null; side: string | null; amount: number | null; by: string; at: string; auto?: boolean } | null;
   /** Why it was not recorded automatically. */
   autoWhy?: string | null;
+  /** false: kept to track where money went (salary, card, personal…), not a trade line. */
+  trade?: boolean;
+  expense?: ExpenseTag | null;
 };
 
 type UploadResult = {
@@ -50,15 +54,22 @@ type UploadResult = {
   balanceCheck?: { agreed: number; corrected: number; unconfirmed: number } | null;
   /** Credits recorded on their deal automatically. */
   autoRecorded?: number;
+  /** Non-trade lines kept for expense tracking, and how many still need a head. */
+  expenseLines?: number;
+  expenseUntagged?: number;
 };
 
-type Tab = "open" | "recorded" | "matched" | "ignored";
+type Tab = "open" | "to_tag" | "expenses" | "recorded" | "matched";
 const TABS: { key: Tab; label: string; has: (s: Status) => boolean }[] = [
   { key: "open", label: "Needs a deal", has: (s) => s === "unmatched" || s === "po_found" },
+  { key: "to_tag", label: "To tag", has: (s) => s === "to_tag" },
+  { key: "expenses", label: "Expenses", has: (s) => s === "expense" || s === "ignored" },
   { key: "recorded", label: "Recorded", has: (s) => s === "recorded" },
   { key: "matched", label: "Matched to email", has: (s) => s === "matched" },
-  { key: "ignored", label: "Not a deal payment", has: (s) => s === "ignored" },
 ];
+
+/** Lists and totals cover the last year (older lines stay stored). */
+const yearAgo = () => new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
 
 /** Files per batch, and the size above which a file is sent in parts (Vercel's request limit is 4.5 MB). */
 const MAX_FILES = 10;
@@ -156,6 +167,8 @@ export function StatementUpload() {
     let trade = 0;
     let again = 0;
     let auto = 0;
+    let expenses = 0;
+    let untagged = 0;
     for (const [i, file] of files.entries()) {
       setProgress(`Reading ${i + 1} of ${files.length}: ${file.name}${file.size > PART_BYTES ? " (large scan, can take a minute or two)" : ""}`);
       try {
@@ -172,6 +185,8 @@ export function StatementUpload() {
         trade += json.tradeLines;
         again += json.alreadyStored;
         auto += json.autoRecorded || 0;
+        expenses += json.expenseLines || 0;
+        untagged += json.expenseUntagged || 0;
         for (const id of json.ids || []) ids.add(id);
       } catch {
         failed.push(`${file.name}: upload failed, check your connection`);
@@ -186,18 +201,23 @@ export function StatementUpload() {
     await load();
     if (read) {
       setSummary(
-        `${read} file${read === 1 ? "" : "s"} read · ${ids.size} payment${ids.size === 1 ? "" : "s"}${again ? ` (${again} uploaded before)` : ""}${auto ? ` · ${auto} recorded on their deal automatically` : ""}${trade === 0 && !ids.size ? " · no trade payments in these files" : ""}.`,
+        `${read} file${read === 1 ? "" : "s"} read · ${ids.size} payment${ids.size === 1 ? "" : "s"}${again ? ` (${again} uploaded before)` : ""}${auto ? ` · ${auto} recorded on their deal automatically` : ""}${trade === 0 && !ids.size ? " · no trade payments in these files" : ""}${expenses ? ` · ${expenses} other line${expenses === 1 ? "" : "s"} (salary, card, personal…) kept under Expenses${untagged ? `, ${untagged} to tag` : ""}` : ""}.`,
       );
       toast.success(`${ids.size} bank payment${ids.size === 1 ? "" : "s"} read`);
       setTab("open");
     }
   }
 
-  const counts = useMemo(() => Object.fromEntries(TABS.map((t) => [t.key, (lines || []).filter((l) => t.has(l.status)).length])) as Record<Tab, number>, [lines]);
+  // Expense tabs follow the one-year rule; deal payment tabs keep every line.
+  const inView = useCallback((l: Line, t: Tab) => (t === "to_tag" || t === "expenses" ? l.date >= yearAgo() : true), []);
+  const counts = useMemo(
+    () => Object.fromEntries(TABS.map((t) => [t.key, (lines || []).filter((l) => t.has(l.status) && inView(l, t.key)).length])) as Record<Tab, number>,
+    [lines, inView],
+  );
   const shown = useMemo(() => {
     const t = TABS.find((x) => x.key === tab)!;
-    return (lines || []).filter((l) => t.has(l.status)).sort((a, b) => Number(fresh.has(b.id)) - Number(fresh.has(a.id)) || b.date.localeCompare(a.date));
-  }, [lines, tab, fresh]);
+    return (lines || []).filter((l) => t.has(l.status) && inView(l, t.key)).sort((a, b) => Number(fresh.has(b.id)) - Number(fresh.has(a.id)) || b.date.localeCompare(a.date));
+  }, [lines, tab, fresh, inView]);
   const freshOpen = (lines || []).filter((l) => fresh.has(l.id));
 
   return (
@@ -210,7 +230,7 @@ export function StatementUpload() {
           </h3>
           <p className="mt-1 max-w-2xl text-xs text-zinc-500">
             Upload the HSBC credit / debit advice PDFs or bank statements, up to {MAX_FILES} at a time (scanned PDFs too). Each payment is matched to its payment email or PO. The ones we can&apos;t place wait under{" "}
-            <b>Needs a deal</b>: pick the deal, confirm, and the payment is recorded on the PO and the team is told. A credit whose POs are all on one deal, paid by that deal&apos;s buyer in its currency and within what is owed, is recorded automatically (Undo takes it back). Each PDF is kept with the other documents. Salary, loan, tax and card lines are dropped.
+            <b>Needs a deal</b>: pick the deal, confirm, and the payment is recorded on the PO and the team is told. A credit whose POs are all on one deal, paid by that deal&apos;s buyer in its currency and within what is owed, is recorded automatically (Undo takes it back). Each PDF is kept with the other documents. Every other line (salary, loan, tax, card, personal spends) goes under <b>Expenses</b> with its head, so you can see where the money went; the ones the bank text doesn&apos;t name wait under <b>To tag</b>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -269,10 +289,12 @@ export function StatementUpload() {
             onClick={() => setTab(t.key)}
           >
             {t.label}
-            <span className={cn("br-count", t.key === "open" && counts.open > 0 && "br-count-warn")}>{counts[t.key]}</span>
+            <span className={cn("br-count", (t.key === "open" || t.key === "to_tag") && counts[t.key] > 0 && "br-count-warn")}>{counts[t.key]}</span>
           </button>
         ))}
       </div>
+
+      {tab === "expenses" && lines ? <ExpenseTotals lines={lines} /> : null}
 
       {lines === null ? (
         <p className="br-empty">Loading bank lines…</p>
@@ -282,7 +304,9 @@ export function StatementUpload() {
             ? lines.length
               ? "Every bank payment is matched. Upload new advices when they arrive."
               : "No bank payments yet. Upload an HSBC credit advice PDF to start."
-            : "Nothing here."}
+            : tab === "to_tag"
+              ? "Every line is tagged."
+              : "Nothing here."}
         </p>
       ) : (
         <ul className="br-list">
@@ -312,7 +336,49 @@ const STATUS_CHIP: Record<Status, { label: string; cls: string }> = {
   matched: { label: "Matched to payment email", cls: "br-chip-ok" },
   recorded: { label: "Recorded", cls: "br-chip-ok" },
   ignored: { label: "Not a deal payment", cls: "" },
+  expense: { label: "Expense", cls: "" },
+  to_tag: { label: "To tag", cls: "br-chip-warn" },
 };
+
+/** Where the money went in the last year: money out (and in) per head, per currency. */
+function ExpenseTotals({ lines }: { lines: Line[] }) {
+  const since = yearAgo();
+  const totals = useMemo(() => totalsByHead(lines, since), [lines, since]);
+  const untagged = lines.filter((l) => l.status === "to_tag" && l.date >= since);
+  if (!totals.size) return <p className="br-empty">No expenses tagged in the last year yet.</p>;
+  return (
+    <div className="br-heads">
+      {[...totals].map(([ccy, heads]) => (
+        <div key={ccy}>
+          <p className="br-heads-title">
+            Last 12 months · {ccy}
+            {untagged.length ? <span className="br-heads-note"> · {untagged.length} line{untagged.length === 1 ? "" : "s"} still to tag</span> : null}
+          </p>
+          <table className="br-heads-table">
+            <thead>
+              <tr>
+                <th scope="col">Head</th>
+                <th scope="col">Paid out</th>
+                <th scope="col">Received</th>
+                <th scope="col">Lines</th>
+              </tr>
+            </thead>
+            <tbody>
+              {heads.map((h) => (
+                <tr key={h.head}>
+                  <th scope="row">{EXPENSE_HEAD_LABELS[h.head]}</th>
+                  <td>{h.out ? fmt(h.out, ccy) : "—"}</td>
+                  <td>{h.in ? fmt(h.in, ccy) : "—"}</td>
+                  <td>{h.lines}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function BankRow({ line, isNew, open, onToggle, onChanged }: { line: Line; isNew: boolean; open: boolean; onToggle: () => void; onChanged: (u?: DealUpdateRecord) => void }) {
   const cur = line.currency || "INR";
@@ -390,6 +456,26 @@ function BankRow({ line, isNew, open, onToggle, onChanged }: { line: Line; isNew
               {line.reconciled.auto ? " · recorded automatically" : ` · by ${line.reconciled.by}`}
             </p>
           ) : null}
+          {line.status === "expense" && line.expense ? (
+            <p className="br-done">
+              <Check className="h-3.5 w-3.5" aria-hidden />
+              {EXPENSE_HEAD_LABELS[line.expense.head]}
+              {line.expense.dealCode ? (
+                <>
+                  {" · charged to "}
+                  {line.expense.href ? (
+                    <Link href={line.expense.href} className="br-deal">
+                      {line.expense.dealCode}
+                    </Link>
+                  ) : (
+                    line.expense.dealCode
+                  )}
+                </>
+              ) : null}
+              {line.expense.note ? ` · ${line.expense.note}` : ""}
+              {line.expense.auto ? " · from the bank text" : ` · by ${line.expense.by}`}
+            </p>
+          ) : null}
           {(line.status === "po_found" || line.status === "unmatched") && line.autoWhy ? <p className="br-why">Not recorded automatically: {line.autoWhy}</p> : null}
         </div>
         <div className="br-right">
@@ -402,20 +488,31 @@ function BankRow({ line, isNew, open, onToggle, onChanged }: { line: Line; isNew
               {fmt(net, cur)} credited{line.charges ? ` · ${fmt(line.charges.amount, line.charges.currency)} bank charges` : ""}
             </span>
           ) : null}
-          <span className={cn("br-chip", chip.cls)}>{chip.label}</span>
+          <span className={cn("br-chip", chip.cls)}>{line.status === "expense" && line.expense ? EXPENSE_HEAD_LABELS[line.expense.head] : chip.label}</span>
           {line.status === "unmatched" || line.status === "po_found" ? (
             <button type="button" className="br-match" onClick={onToggle} aria-expanded={open}>
               {open ? "Close" : "Match to deal"}
             </button>
-          ) : line.status === "recorded" || line.status === "ignored" ? (
+          ) : line.status === "to_tag" || line.status === "expense" || line.status === "ignored" ? (
+            <button type="button" className="br-match" onClick={onToggle} aria-expanded={open}>
+              {open ? "Close" : line.status === "to_tag" ? "Tag" : "Change"}
+            </button>
+          ) : null}
+          {line.status === "recorded" || line.status === "ignored" || (line.status === "expense" && line.trade !== false) ? (
             <button type="button" className="du-text-btn" onClick={() => void reopen()} onBlur={() => setArmed(false)} disabled={busy}>
               <RotateCcw className="h-3 w-3" aria-hidden />
-              {busy ? "Undoing…" : armed ? "Confirm undo" : line.status === "recorded" ? "Undo" : "Reopen"}
+              {busy ? "Undoing…" : armed ? "Confirm undo" : line.status === "recorded" ? "Undo" : "Back to Needs a deal"}
             </button>
           ) : null}
         </div>
       </div>
-      {open ? <ReconcileForm line={line} onDone={onChanged} onCancel={onToggle} /> : null}
+      {open ? (
+        line.status === "unmatched" || line.status === "po_found" ? (
+          <ReconcileForm line={line} onDone={onChanged} onCancel={onToggle} />
+        ) : (
+          <TagForm line={line} onDone={onChanged} onCancel={onToggle} />
+        )
+      ) : null}
     </li>
   );
 }
@@ -499,22 +596,8 @@ function ReconcileForm({ line, onDone, onCancel }: { line: Line; onDone: (u?: De
     }
   }
 
-  async function ignore() {
-    setSaving(true);
-    try {
-      const r = await fetch("/api/payments/bank-lines", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "ignore", id: line.id, by: author || storedAuthor() || "team" }),
-      });
-      if (r.ok) {
-        toast.success("Marked as not a deal payment");
-        onDone();
-      } else setErr(((await r.json()) as { error?: string }).error || "Could not update the line.");
-    } finally {
-      setSaving(false);
-    }
-  }
+  const [tagging, setTagging] = useState(false);
+  if (tagging) return <TagForm line={line} onDone={onDone} onCancel={() => setTagging(false)} />;
 
   const options = results ?? line.suggestions;
 
@@ -628,8 +711,8 @@ function ReconcileForm({ line, onDone, onCancel }: { line: Line; onDone: (u?: De
       </div>
       {err ? <p className="du-error">{err}</p> : null}
       <div className="br-actions">
-        <button type="button" className="du-text-btn" onClick={() => void ignore()} disabled={saving}>
-          Not a deal payment
+        <button type="button" className="du-text-btn" onClick={() => setTagging(true)} disabled={saving}>
+          Not a deal payment: tag as expense
         </button>
         <span className="flex-1" />
         <button type="button" className="du-text-btn" onClick={onCancel} disabled={saving}>
@@ -640,6 +723,157 @@ function ReconcileForm({ line, onDone, onCancel }: { line: Line; onDone: (u?: De
         </button>
       </div>
       {missing && deal ? <p className="du-missing text-right">{missing}</p> : null}
+    </div>
+  );
+}
+
+/** Deals matching what was typed (PO, deal code, buyer or factory), for the optional "charge to a deal". */
+function useDealSearch(q: string) {
+  const [results, setResults] = useState<DealUpdateDealRef[] | null>(null);
+  useEffect(() => {
+    if (q.trim().length < 2) {
+      setResults(null);
+      return;
+    }
+    const ctl = new AbortController();
+    const t = setTimeout(async () => {
+      try {
+        const r = await fetch("/api/copilot/updates", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "search", q }),
+          signal: ctl.signal,
+        });
+        const j = (await r.json()) as { deals?: DealUpdateDealRef[] };
+        setResults(j.deals || []);
+      } catch {
+        /* aborted or offline */
+      }
+    }, 250);
+    return () => {
+      clearTimeout(t);
+      ctl.abort();
+    };
+  }, [q]);
+  return results;
+}
+
+/** Put a line that is not a deal payment under an expense head, optionally charged to a deal. */
+function TagForm({ line, onDone, onCancel }: { line: Line; onDone: () => void; onCancel: () => void }) {
+  const [head, setHead] = useState<ExpenseHead | null>(line.expense?.head ?? null);
+  const [deal, setDeal] = useState<{ id: string; code: string; title?: string } | null>(
+    line.expense?.dealId && line.expense.dealCode ? { id: line.expense.dealId, code: line.expense.dealCode } : null,
+  );
+  const [q, setQ] = useState("");
+  const results = useDealSearch(q);
+  const [author, setAuthor] = useState(storedAuthor() || "");
+  const [note, setNote] = useState(line.expense?.note || "");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const missing = !head ? "Pick a head." : !author.trim() ? "Add your name so the team knows who tagged it." : null;
+
+  async function save() {
+    if (missing || saving) return;
+    setSaving(true);
+    setErr(null);
+    rememberAuthor(author);
+    try {
+      const r = await fetch("/api/payments/bank-lines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "tag", id: line.id, head, dealId: deal?.id || null, note, by: author }),
+      });
+      const j = (await r.json()) as { error?: string };
+      if (!r.ok) {
+        setErr(j.error || "Could not tag the line.");
+        return;
+      }
+      toast.success(`Tagged as ${EXPENSE_HEAD_LABELS[head!]}${deal ? ` on ${deal.code}` : ""}`);
+      onDone();
+    } catch {
+      setErr("Could not reach the server. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="br-form">
+      <div className="du-field">
+        <span className="du-label">Head</span>
+        <div className="du-seg br-head-pick" role="radiogroup" aria-label="Expense head">
+          {EXPENSE_HEADS.map((h) => (
+            <button key={h} type="button" role="radio" aria-checked={head === h} className={cn("du-seg-btn", head === h && "du-seg-on")} onClick={() => setHead(h)}>
+              {EXPENSE_HEAD_LABELS[h]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="br-form-grid mt-3">
+        <div className="du-field">
+          <span className="du-label">Charge to a deal (optional)</span>
+          {deal ? (
+            <div className="du-deal">
+              <div>
+                <p className="du-deal-code">{deal.code}</p>
+                {deal.title ? <p className="du-deal-title">{deal.title}</p> : null}
+              </div>
+              <button type="button" className="du-text-btn" onClick={() => setDeal(null)}>
+                Remove
+              </button>
+            </div>
+          ) : (
+            <div className="du-picker">
+              <label className="du-picker-input">
+                <Search className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
+                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Only if this cost belongs to one deal" aria-label="Search deals" />
+              </label>
+              {results?.length ? (
+                <ul className="du-picker-list">
+                  {results.map((d) => (
+                    <li key={d.id}>
+                      <button
+                        type="button"
+                        className="du-deal-option"
+                        onClick={() => {
+                          setDeal({ id: d.id, code: d.code, title: d.title });
+                          setQ("");
+                        }}
+                      >
+                        <span className="du-deal-code">{d.code}</span>
+                        <span className="du-deal-title block">{d.title}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : results ? (
+                <p className="du-picker-empty">No deal matches.</p>
+              ) : null}
+            </div>
+          )}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="du-field">
+            <span className="du-label">Your name</span>
+            <input className="du-input" value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="e.g. Radha" maxLength={80} />
+          </label>
+          <label className="du-field">
+            <span className="du-label">Note (optional)</span>
+            <input className="du-input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Delhi trip, factory visit" maxLength={300} />
+          </label>
+        </div>
+      </div>
+      {err ? <p className="du-error">{err}</p> : null}
+      <div className="br-actions">
+        <span className="flex-1" />
+        <button type="button" className="du-text-btn" onClick={onCancel} disabled={saving}>
+          <X className="h-3 w-3" aria-hidden /> Cancel
+        </button>
+        <button type="button" className="du-confirm" onClick={() => void save()} disabled={Boolean(missing) || saving} title={missing || undefined}>
+          {saving ? "Saving…" : "Save tag"}
+        </button>
+      </div>
+      {missing ? <p className="du-missing text-right">{missing}</p> : null}
     </div>
   );
 }

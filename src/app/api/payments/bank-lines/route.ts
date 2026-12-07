@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { jsonError, NO_STORE } from "@/lib/mail/api";
-import { ignoreBankLine, listBankLines, reconcileBankLine, reopenBankLine } from "@/lib/mail/bankReconcile";
+import { ignoreBankLine, listBankLines, reconcileBankLine, reopenBankLine, tagBankLine } from "@/lib/mail/bankReconcile";
 import { mailStoreConfigured } from "@/lib/mail/store";
 import { DealUpdateError } from "@/lib/trade/copilot/dealUpdates";
 
@@ -11,7 +11,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * GET /api/payments/bank-lines[?suggest=1] → { lines }: trade lines from bank statements and advices,
+ * GET /api/payments/bank-lines[?suggest=1] → { lines }: lines from bank statements and advices (trade lines and
+ * the non-trade lines kept for expense tracking),
  * with their reconciliation status (and, with suggest=1, likely deals for the ones that need a deal).
  */
 export async function GET(req: Request) {
@@ -31,7 +32,8 @@ export async function GET(req: Request) {
  * POST /api/payments/bank-lines
  *   { action: "reconcile", id, dealId, po?, side?, basis?: "gross"|"net", author?, note?, confirmed: true } → { line, update }
  *   { action: "ignore", id, by }  → { line }      not a deal payment
- *   { action: "reopen", id, by }  → { line }      undo a recorded payment / an ignore
+ *   { action: "tag", id, head, dealId?, note?, by } → { line }   not a deal payment: put under an expense head
+ *   { action: "reopen", id, by }  → { line }      undo a recorded payment / an ignore / a tag
  */
 export async function POST(req: Request) {
   const limited = checkRateLimit(req, "bank-lines-write", 30, 60_000);
@@ -45,6 +47,7 @@ export async function POST(req: Request) {
       return NextResponse.json(await reconcileBankLine(body), { headers: NO_STORE });
     }
     if (body.action === "ignore") return NextResponse.json({ line: await ignoreBankLine(id, by) }, { headers: NO_STORE });
+    if (body.action === "tag") return NextResponse.json({ line: await tagBankLine(body) }, { headers: NO_STORE });
     if (body.action === "reopen") return NextResponse.json({ line: await reopenBankLine(id, by) }, { headers: NO_STORE });
     return jsonError("Unknown action", 400);
   } catch (err) {

@@ -21,7 +21,7 @@ import path from "node:path";
 import { invokeTradeSuiteRds } from "../src/lib/rdsProxy";
 import { freshText } from "../src/lib/mail/inbox";
 import type { InboxDocument, InboxItem, InboxMessage } from "../src/lib/mail/inboxTypes";
-import { askCopilot, copilotRewrite, drafterRewrite, replyPrompt, replyPromptV1 } from "../src/lib/mail/replyAgent";
+import { askCopilot, copilotRewrite, drafterRewrite, replyPrompt, replyPromptV1, replyPromptV7 } from "../src/lib/mail/replyAgent";
 import { AGENT_NAMES, firstName } from "../src/lib/mail/replyDraft";
 import {
   coreText,
@@ -54,7 +54,8 @@ const CONCURRENCY = opt("concurrency", 4);
 /** v4 = v3 brief, drafted by the dedicated email worker (VIBRIUM_REPLY_DRAFTER_AGENT_ID) instead of the chat Copilot. */
 /** v5 = v3 + the connected mailboxes' replies in the library + each person's style profile. */
 /** v6 = v2 + the text of the conversation's attachments (document layer, Phase 1). */
-const PROMPTS = { v1: replyPromptV1, v2: replyPrompt, v3: replyPrompt, v4: replyPrompt, v5: replyPrompt, v6: replyPrompt } as const;
+/** v7 = new rules (next step, check before agreeing, no made-up deadlines) + Stage 1 learning + attachments. */
+const PROMPTS = { v1: replyPromptV1, v2: replyPrompt, v3: replyPrompt, v4: replyPrompt, v5: replyPrompt, v6: replyPrompt, v7: replyPromptV7 } as const;
 type Variant = keyof typeof PROMPTS;
 const VARIANTS = ((args.includes("--prompts") ? args[args.indexOf("--prompts") + 1] : "") || "v2")
   .split(",")
@@ -323,11 +324,11 @@ async function loadLibrary(deals: ProcessedDealRow[]) {
 }
 
 async function runCase(p: Pair, n: number, variant: Variant): Promise<ReplyEvalCase> {
-  const learning = variant === "v3" || variant === "v4" || variant === "v5" ? learningFor(p, variant) : undefined;
+  const learning = variant === "v3" || variant === "v4" || variant === "v5" || variant === "v7" ? learningFor(p, variant) : undefined;
   const item = itemFor(p, learning);
   // Grading always sees the attachments (both variants), so figures taken from a file are not called invented.
   const docs = FILES.size ? await documentsFor(p) : [];
-  if (variant === "v6") item.documents = docs;
+  if (variant === "v6" || variant === "v7") item.documents = docs;
   const docCount = item.documents?.length || 0;
   const attachmentText = docs.length ? docs.map((d) => `[${d.type}] ${d.name}\n${d.text}`).join("\n\n") : null;
   const base: ReplyEvalCase = {
@@ -436,7 +437,7 @@ async function main() {
   }
   console.log(`Scanned ${scanned} deals · ${found} reply pairs · testing ${picked.length}\n`);
 
-  if (VARIANTS.some((v) => v === "v3" || v === "v4" || v === "v5")) {
+  if (VARIANTS.some((v) => v === "v3" || v === "v4" || v === "v5" || v === "v7")) {
     LIB = await loadLibrary(deals);
     const bookPairs = JSON.parse(await readFile(path.join(process.cwd(), "data", "reply-eval", "library.json"), "utf8")) as ReplyPair[];
     const boxPairs = libraryPairs(boxes.flatMap((b) => pairsIn(b.deal, b.messages, true)));

@@ -138,7 +138,70 @@ export function notesText(item: InboxItem): string {
   return notes?.length ? `Team notes on this deal (calls, chats; not in the emails):\n${notes.map((n) => `- ${n}`).join("\n")}` : "";
 }
 
+/** The prompt the inbox drafts with; logged with each draft (mail_drafts.prompt_version). */
+export const REPLY_PROMPT_VERSION = "v2";
+
+/**
+ * v7 (Dec 2026). The 21 Nov backtest showed v2 drafts usable ~12% of the time. They were less than
+ * half as long as real SNSPL replies and left out the ask that moves the order (packing list for
+ * booking, TT copy, "funds not in our account yet"). They made up "by tomorrow" deadlines and agreed
+ * to claims the person disputed. v7 lets the reply carry the next step, checks a claim before
+ * agreeing, and puts [date] where the thread gives no date.
+ * Backtest 7 Dec 2026 (60 pairs): usable 14% vs 12% for v6, but more "wrong" verdicts (27 vs 22),
+ * so the inbox stays on v2; v7 is kept for the backtest.
+ */
+function rulesV7(signer: string, words: number | null | undefined, examples: boolean, hasDocs: boolean) {
+  return [
+    words
+      ? `- Length: ${signer}'s replies are usually about ${words} words. Aim for that. No filler such as \"Thank you for your email\" and do not restate their mail.`
+      : "- Length: usually 2–5 sentences (about 30–90 words): enough to answer them and give the next step. No filler such as \"Thank you for your email\" and do not restate their mail.",
+    "- Answer exactly what the newest email from THEM asks or tells us. Do not bring up unrelated topics." +
+      (examples ? ` Do raise the related points ${signer} usually adds in mails like this (see the examples).` : ""),
+    "- Then give the concrete next step, or what we need from them to move the order, the way SNSPL does at this stage. For example: a ready date or booking → ask for the packing list (and CBM) to place the booking; payment released but the thread does not show it reached the account → say it is not reflected yet and ask for the TT copy / payment summary; documents shared → check them against the PO / PI and ask for corrections; quantities or order sheet shared → ask them to confirm it is final before we proceed. Ask only for what this mail and stage need, and nothing the thread already has.",
+    "- Check before you agree. If they say something is missing, wrong or changed, check it against the thread and the attachments first. If the files or earlier mails show otherwise, say so politely and ask them to clarify; do not accept it or promise a correction.",
+    "- If they ask us to approve, confirm, schedule or accept something and nothing in the thread argues against it, confirm it plainly (\"Please go ahead with the booking.\"). " +
+      `${signer} changes it if the answer is different.`,
+    "- If figures in their mail (quantity, price, weight, dates) differ from the PO or earlier mails in the thread, point out the difference and ask them to correct it instead of accepting it.",
+    "- Never make up a deadline, date, vessel, tracking number or commitment for us. If the reply needs a date the thread does not give, write [date]; otherwise just say we will update them.",
+    "- Use only facts from the thread and its attachments. Never invent prices, quantities, dates, PO numbers or payment status. If the reply needs a figure that is not there, write a placeholder like [date] or [price].",
+    hasDocs
+      ? "- Their attachments are below as text. Use them to check what they say and to confirm or correct figures (quantity, price, PO number, date, weight, item count). Quote a figure from them only when the reply needs it; do not summarise the files."
+      : "",
+    "- Greet them the way our side greeted them earlier in the thread; otherwise \"Dear <first name> ji,\" for Indian contacts and \"Dear <first name>,\" for others.",
+  ];
+}
+
+function rulesV2(signer: string, words: number | null | undefined, examples: boolean, hasDocs: boolean) {
+  return [
+    words
+      ? `- Length: ${signer}'s replies are usually about ${words} words. Aim for that; go longer only when the mail needs a detailed update. No filler such as \"Thank you for your email\" and do not restate their mail.`
+      : "- Short and direct: usually 1–4 sentences, 15–70 words. No filler such as \"Thank you for your email\" and do not restate their mail.",
+    "- Answer exactly what the newest email from THEM asks or tells us. Do not bring up unrelated topics or reminders." +
+      (examples ? ` Do raise the related points ${signer} usually adds in mails like this (see the examples).` : ""),
+    "- Be decisive. If they ask us to approve, confirm, schedule, accept or send something and nothing in the thread argues against it, write it as done (\"The inspection on 29 May is confirmed.\"). " +
+      `${signer} changes it if the answer is different.`,
+    "- If they only share information or files, acknowledge it in one line and give the next step (\"We will share these with the buyer for approval.\").",
+    "- If figures in their mail (quantity, price, weight, dates) differ from the PO or earlier mails in the thread, point out the difference and ask them to correct it instead of accepting it.",
+    "- If they chase for an update and the thread does not have it, give a firm commitment (\"We will share the status by tomorrow.\") rather than \"we are checking\".",
+    "- Use only facts from the thread and its attachments. Never invent prices, quantities, dates, PO numbers or payment status. If the reply needs a figure that is not there, write a placeholder like [date] or [price].",
+    hasDocs
+      ? "- Their attachments are below as text. Use them only to check and confirm: if they ask you to check or approve a file, confirm it or point out a figure (quantity, price, PO number, date, weight) that differs from the PO or earlier mails. Do not summarise or describe the attachments, and do not add figures from them that the reply does not need; a short acknowledgement plus the next step is usually right."
+      : "",
+    "- Greet them the way our side greeted them earlier in the thread; otherwise \"Dear <first name> ji,\" for Indian contacts and \"Dear <first name>,\" for others.",
+  ];
+}
+
+/** The inbox's prompt (v2). */
 export function replyPrompt(item: InboxItem, signer: string) {
+  return buildReplyPrompt(item, signer, rulesV2);
+}
+
+/** v7 rules, for the backtest only (see rulesV7). */
+export function replyPromptV7(item: InboxItem, signer: string) {
+  return buildReplyPrompt(item, signer, rulesV7);
+}
+
+function buildReplyPrompt(item: InboxItem, signer: string, rules: typeof rulesV7) {
   const learned = learningText(item, signer);
   const words = item.learning?.typicalWords;
   const facts = item.facts.map((f) => `${f.label}: ${f.value}`).join("; ");
@@ -153,21 +216,7 @@ export function replyPrompt(item: InboxItem, signer: string) {
     "Write ONLY the reply body in plain text: no markdown, no subject line, no notes to me.",
     "",
     "Write the way SNSPL replies:",
-    words
-      ? `- Length: ${signer}'s replies are usually about ${words} words. Aim for that; go longer only when the mail needs a detailed update. No filler such as \"Thank you for your email\" and do not restate their mail.`
-      : "- Short and direct: usually 1–4 sentences, 15–70 words. No filler such as \"Thank you for your email\" and do not restate their mail.",
-    "- Answer exactly what the newest email from THEM asks or tells us. Do not bring up unrelated topics or reminders." +
-      (learned.examples ? ` Do raise the related points ${signer} usually adds in mails like this (see the examples).` : ""),
-    "- Be decisive. If they ask us to approve, confirm, schedule, accept or send something and nothing in the thread argues against it, write it as done (\"The inspection on 29 May is confirmed.\"). " +
-      `${signer} changes it if the answer is different.`,
-    "- If they only share information or files, acknowledge it in one line and give the next step (\"We will share these with the buyer for approval.\").",
-    "- If figures in their mail (quantity, price, weight, dates) differ from the PO or earlier mails in the thread, point out the difference and ask them to correct it instead of accepting it.",
-    "- If they chase for an update and the thread does not have it, give a firm commitment (\"We will share the status by tomorrow.\") rather than \"we are checking\".",
-    "- Use only facts from the thread and its attachments. Never invent prices, quantities, dates, PO numbers or payment status. If the reply needs a figure that is not there, write a placeholder like [date] or [price].",
-    item.documents?.length
-      ? "- Their attachments are below as text. Use them only to check and confirm: if they ask you to check or approve a file, confirm it or point out a figure (quantity, price, PO number, date, weight) that differs from the PO or earlier mails. Do not summarise or describe the attachments, and do not add figures from them that the reply does not need; a short acknowledgement plus the next step is usually right."
-      : "",
-    "- Greet them the way our side greeted them earlier in the thread; otherwise \"Dear <first name> ji,\" for Indian contacts and \"Dear <first name>,\" for others.",
+    ...rules(signer, words, Boolean(learned.examples), Boolean(item.documents?.length)),
     "",
     `Reply to: ${item.latest.fromName || item.latest.from} <${item.latest.from}>.`,
     greetLine(item),

@@ -30,7 +30,16 @@ export async function GET(req: Request) {
     if (!personId) {
       const { deals: _d, ...rest } = index;
       void _d;
-      return NextResponse.json(rest, { headers: NO_STORE });
+      if (new URL(req.url).searchParams.get("map") !== "1") return NextResponse.json(rest, { headers: NO_STORE });
+      // Employee 360: each person's deal keys (owner / involved), so the browser can join them to the book.
+      const map: Record<string, { owner: string[]; involved: string[] }> = {};
+      for (const [key, rows] of Object.entries(index.deals)) {
+        for (const r of rows) {
+          const m = (map[r.personId] ||= { owner: [], involved: [] });
+          m[r.role === "owner" ? "owner" : "involved"].push(key);
+        }
+      }
+      return NextResponse.json({ ...rest, map }, { headers: NO_STORE });
     }
     const person = index.people.find((p) => p.id === personId);
     if (!person) return jsonError("Unknown person", 404);

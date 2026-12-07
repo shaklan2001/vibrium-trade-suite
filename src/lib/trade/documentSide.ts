@@ -53,6 +53,15 @@ export function isCommercialFile(name?: string | null): boolean {
   return COMMERCIAL_FILE_RE.test(n) && !isNonCommercialFile(n);
 }
 
+const INVOICE_NAME_RE = /\b(commercial\s+invoice|comm\.?\s*inv|tax\s+invoice|invoice|inv)\b/i;
+const PROFORMA_NAME_RE = /\b(pro\s*-?\s*forma|performa|pi)\b/i;
+
+/** A commercial / tax invoice (what was billed), not a proforma: told apart by the file name. */
+export function isInvoiceDoc(doc: { fileName?: string | null }): boolean {
+  const name = doc.fileName || "";
+  return INVOICE_NAME_RE.test(name) && !PROFORMA_NAME_RE.test(name);
+}
+
 /** A purchase order (read with the PO extractor); everything else uses the PI extractor. */
 export const PO_FILE_RE = /\b(p\.?\s?o|purchase\s*order)\b|\bpo\s*#/i;
 

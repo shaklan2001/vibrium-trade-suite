@@ -5,6 +5,7 @@
 @import "../styles/deal-updates.css";
 @import "../styles/bank-reconcile.css";
 @import "../styles/people.css";
+@import "../styles/entity-360.css";
 
 @theme inline {
   --font-sans: var(--font-jakarta), "Segoe UI", sans-serif;

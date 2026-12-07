@@ -7,11 +7,16 @@
  *    PO value when every PO value is known; otherwise kept as one shared amount.
  *  - Per order: PO value, money confirmed received, money the payer says it sent (not yet
  *    confirmed), open requests, and the outstanding balance when currencies match.
+ *  - The balance is measured against the document of origin, in this order: the buyer's PO,
+ *    else the PI, else the commercial invoice, else what the payment requests invoiced.
+ *  - A deal of the last year with a PO / PI / invoice value gets its ledger opened even before
+ *    any payment arrives, so what is owed shows from day one.
  * Client-safe and pure.
  */
 import { mailHref } from "@/lib/mail/mailLink";
 import { isBankAdviceEntry, isOffMailEntry, normPo, type PaymentEntry, type PaymentKind, type PaymentSide } from "@/lib/mail/payments";
-import type { Deal } from "@/types/trade";
+import type { CommercialDocument, Deal } from "@/types/trade";
+import { isInvoiceDoc, isNonCommercialFile } from "./documentSide";
 import { buildInvoiceRegister, posForInvoice } from "./invoiceRegister";
 
 export type LedgerLine = {
@@ -37,6 +42,16 @@ export type LedgerLine = {
   bankAdvice: boolean;
 };
 
+/** The document an order's balance is measured against. */
+export type LedgerBasis = "po" | "pi" | "commercial_invoice" | "invoiced";
+
+export const BASIS_LABELS: Record<LedgerBasis, string> = {
+  po: "PO value",
+  pi: "PI value",
+  commercial_invoice: "Commercial invoice",
+  invoiced: "Invoiced (payment requests)",
+};
+
 export type OrderStatus = "no_value" | "unpaid" | "part_paid" | "paid" | "overpaid" | "currency_mismatch";
 
 export type OrderLedger = {
@@ -48,9 +63,15 @@ export type OrderLedger = {
   poValue: number | null;
   /** What is owed to the factory (factory PI value). */
   factoryValue: number | null;
-  /** What the balance is measured against: the PO value, else what was invoiced (payment requests). */
-  basis: "po_value" | "factory_invoice" | "invoiced" | null;
+  /** What the balance is measured against: PO, else PI, else commercial invoice, else payment requests. */
+  basis: LedgerBasis | null;
+  /** The amount of that document (or of the payment requests). */
+  basisValue: number | null;
+  /** Number / file of the document of origin, when the basis is a document. */
+  basisDoc: { number: string | null; fileName: string | null; side: "buyer" | "factory" } | null;
   invoiced: number;
+  /** Opened from the deal's PO / PI / invoice; no payment mail has named it yet. */
+  openedFromDocument: boolean;
   /** Agency order (buyer pays the factory directly). */
   agency: boolean;
   buyer: { received: number; sentUnconfirmed: number; requestedOpen: number };
@@ -69,6 +90,62 @@ export type PaymentLedger = {
 };
 
 type Indexed = { deal: Deal; po: string };
+
+type Origin = {
+  basis: Exclude<LedgerBasis, "invoiced">;
+  side: "buyer" | "factory";
+  currency: string | null;
+  /** Each counted document (one per number; the newest version of each). */
+  docs: CommercialDocument[];
+  total: number;
+};
+
+const kindOf = (d: CommercialDocument): Origin["basis"] => (isInvoiceDoc(d) ? "commercial_invoice" : d.docType === "po" ? "po" : "pi");
+
+/**
+ * The deal's document of origin for the ledger: the buyer's PO, else a PI, else a commercial
+ * invoice. Buyer side first; on agency deals the buyer pays the factory directly, so the factory's
+ * PI / invoice is what the buyer owes when there is no buyer document.
+ */
+export function ledgerOrigin(deal: Deal): Origin | null {
+  const all = deal.commercialDocs?.length ? deal.commercialDocs : [deal.po, deal.pi].filter((d): d is CommercialDocument => Boolean(d));
+  const priced = all.filter((d) => (d.totalAmount || 0) > 0 && d.side !== "freight" && !isNonCommercialFile(d.fileName));
+  const agency = (deal.commercialModel || "agency_commission") === "agency_commission";
+  const sides: Origin["side"][] = agency ? ["buyer", "factory"] : ["buyer"];
+  const sideOf = (d: CommercialDocument) => d.side || (d.docType === "po" ? "buyer" : "factory");
+  for (const basis of ["po", "pi", "commercial_invoice"] as const) {
+    for (const side of sides) {
+      const pool = priced.filter((d) => sideOf(d) === side && kindOf(d) === basis);
+      if (!pool.length) continue;
+      // commercialDocs are newest first: the first of each number is its latest version.
+      const seen = new Set<string>();
+      const docs = pool.filter((d, i) => {
+        const key = normPo(d.docNumber || d.fileName || `#${i}`);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const currencies = new Set(docs.map((d) => (d.currency || "").toUpperCase()).filter(Boolean));
+      return {
+        basis,
+        side,
+        currency: currencies.size === 1 ? [...currencies][0]! : null,
+        docs,
+        total: Math.round(docs.reduce((n, d) => n + (d.totalAmount || 0), 0) * 100) / 100,
+      };
+    }
+  }
+  return null;
+}
+
+/** The origin document this order is for (same number), else the deal's whole origin. */
+function originFor(origin: Origin, po: string) {
+  const doc = origin.docs.find((d) => d.docNumber && normPo(d.docNumber) === po);
+  if (doc) return { value: doc.totalAmount || null, doc };
+  return { value: origin.total || null, doc: origin.docs.length === 1 ? origin.docs[0]! : null };
+}
+
+const YEAR = 365 * 86_400_000;
 
 function indexByPo(deals: Deal[]) {
   const by = new Map<string, Indexed>();
@@ -93,6 +170,7 @@ export function buildPaymentLedger(entries: PaymentEntry[], deals: Deal[]): Paym
   const byPo = indexByPo(deals);
   const register = buildInvoiceRegister(deals);
   const byKey = new Map(deals.map((d) => [d.mailboxSourceId || d.id, d]));
+  const byId = new Map(deals.map((d) => [d.id, d]));
   const orders = new Map<string, OrderLedger>();
   const unmatched: PaymentLedger["unmatched"] = [];
 
@@ -108,7 +186,10 @@ export function buildPaymentLedger(entries: PaymentEntry[], deals: Deal[]): Paym
         poValue: d.po?.totalAmount || null,
         factoryValue: d.pi?.totalAmount || null,
         basis: null,
+        basisValue: null,
+        basisDoc: null,
         invoiced: 0,
+        openedFromDocument: false,
         agency: (d.commercialModel || "agency_commission") === "agency_commission",
         buyer: { received: 0, sentUnconfirmed: 0, requestedOpen: 0 },
         factory: { paid: 0, requestedOpen: 0 },
@@ -201,6 +282,34 @@ export function buildPaymentLedger(entries: PaymentEntry[], deals: Deal[]): Paym
     });
   }
 
+  // Open a ledger against the document of origin for recent deals no payment has named yet.
+  const cutoff = Date.now() - YEAR;
+  const origins = new Map<string, Origin | null>();
+  const originOf = (deal: Deal) => {
+    if (!origins.has(deal.id)) origins.set(deal.id, ledgerOrigin(deal));
+    return origins.get(deal.id)!;
+  };
+  const dealsWithOrders = new Set([...orders.values()].map((o) => o.dealId));
+  for (const deal of deals) {
+    if ((Date.parse(deal.updatedAt || deal.createdAt || "") || 0) < cutoff) continue;
+    const origin = originOf(deal);
+    if (!origin) continue;
+    const has = dealsWithOrders.has(deal.id);
+    // Payments are keyed by PO number, so only a PO opens a second order beside one payments already made;
+    // a PI / invoice number would be the same order twice.
+    if (has && origin.basis !== "po") continue;
+    const numbered = origin.docs.filter((d) => d.docNumber && normPo(d.docNumber).length >= 3);
+    // Without a document number the order is keyed by the deal code, and only when the deal has no order yet.
+    const keys = numbered.length ? numbered.map((d) => normPo(d.docNumber!)) : has ? [] : [normPo(deal.code || deal.id)];
+    const own = has ? [...orders.values()].filter((o) => o.dealId === deal.id).map((o) => o.po) : [];
+    for (const key of keys) {
+      // "PO-14946/26" and "14946" are the same order.
+      if (orders.has(key) || own.some((k) => k.includes(key) || key.includes(k))) continue;
+      const o = order({ deal, po: key });
+      o.openedFromDocument = true;
+    }
+  }
+
   for (const o of orders.values()) {
     o.lines.sort((a, b) => a.date.localeCompare(b.date));
     const sameCcy = (l: LedgerLine) => !o.currency || !l.currency || l.currency === o.currency;
@@ -230,10 +339,21 @@ export function buildPaymentLedger(entries: PaymentEntry[], deals: Deal[]): Paym
       [...new Map(requests.map((l) => [`${l.amount}`, l.amount!])).values()].reduce((s, v) => s + v, 0) * 100,
     ) / 100;
     if (!o.currency) o.currency = [...requests, ...received, ...sent].find((l) => l.currency)?.currency || null;
-    // Agency orders: the buyer pays the factory against the factory's invoice, so that invoice is what the buyer owes.
-    const agencyInvoice = o.agency ? o.factoryValue : null;
-    const basisValue = o.poValue || agencyInvoice || o.invoiced || null;
-    o.basis = o.poValue ? "po_value" : agencyInvoice ? "factory_invoice" : o.invoiced ? "invoiced" : null;
+    // Document of origin: PO, else PI, else commercial invoice (factory's on agency deals); else the payment requests.
+    const deal = o.dealId ? byId.get(o.dealId) : undefined;
+    const origin = deal ? originOf(deal) : null;
+    const fromDoc = origin ? originFor(origin, o.po) : null;
+    if (origin && fromDoc?.value) {
+      o.basis = origin.basis;
+      o.basisValue = fromDoc.value;
+      o.basisDoc = { number: fromDoc.doc?.docNumber || null, fileName: fromDoc.doc?.fileName || null, side: origin.side };
+      // The document sets the order's currency; payment lines in another currency then show as a mismatch.
+      o.currency = origin.currency || o.currency;
+    } else if (o.invoiced) {
+      o.basis = "invoiced";
+      o.basisValue = o.invoiced;
+    }
+    const basisValue = o.basisValue;
     if (!basisValue) o.status = "no_value";
     else if ([...received, ...sent].some((l) => !sameCcy(l))) o.status = "currency_mismatch";
     else {

@@ -22,7 +22,21 @@ export interface EarlyWarning {
   mailHref: string | null;
   sortBand: number;
   sortKey: string;
+  /**
+   * The day this needs doing (Asia/Kolkata, YYYY-MM-DD). Overdue and "act now" rows carry today;
+   * upcoming ones (payment due, cut-off, docs before sailing) carry their own date.
+   */
+  dueDay: string;
 }
+
+/** When a warning needs action: today (incl. overdue), the next 7 days, or later this month. */
+export type WarningWindow = "today" | "week" | "month";
+
+export const WARNING_WINDOWS: { id: WarningWindow; label: string; hint: string }[] = [
+  { id: "today", label: "Today", hint: "Overdue or due today" },
+  { id: "week", label: "Next 7 days", hint: "Due in the coming week" },
+  { id: "month", label: "This month", hint: "Due later this month" },
+];
 
 const TITLE: Record<EarlyWarningKind, string> = {
   po_risk: "PO at risk",
@@ -63,6 +77,7 @@ function signalRows(deal: Deal, today: string): EarlyWarning[] {
       mailHref: deal.mailboxSourceId ? mailHref(deal, s.messageId) : null,
       sortBand: critical ? 2 : 4,
       sortKey: s.since,
+      dueDay: today,
     });
   }
   return out;
@@ -117,6 +132,7 @@ function row(
   sortBand: number,
   sortKey: string,
   suffix: string,
+  dueDay: string,
 ): EarlyWarning {
   const id = deal ? `${deal.id}-${suffix}` : "book-failed-extracts";
   return {
@@ -131,7 +147,20 @@ function row(
     mailHref: deal?.mailboxSourceId && deal.liveMail ? latestMailHref(deal) : null,
     sortBand,
     sortKey,
+    dueDay,
   };
+}
+
+/** Last day ahead that warnings look at: the month end, but never less than a week (so "Next 7 days" works at month end). */
+function horizonDays(today: string) {
+  const [y, m] = today.split("-").map(Number);
+  const monthEnd = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  return Math.max(7, dayDelta(monthEnd, today) ?? 7);
+}
+
+/** A row's due day, never before today: anything already past is due now. */
+function dueOn(day: string | null, today: string) {
+  return day && day > today ? day : today;
 }
 
 function paymentRow(deal: Deal, today: string): EarlyWarning | null {
@@ -146,12 +175,49 @@ function paymentRow(deal: Deal, today: string): EarlyWarning | null {
     }) ?? false;
   if (deal.payment?.status === "overdue" || buyerCheckpoint) {
     const band = dueDelta != null && dueDelta >= -30 && dueDelta <= 0 ? 1 : 3;
-    return row(deal, "po_risk", "Payment overdue", band, due || "payment", "payment");
+    return row(deal, "po_risk", "Payment overdue", band, due || "payment", "payment", today);
   }
-  if (dueDelta != null && dueDelta >= 0 && dueDelta <= 7) {
-    return row(deal, "action_needed", `Payment due ${due}`, 4, due || "due", "due");
+  if (dueDelta != null && dueDelta >= 0 && dueDelta <= horizonDays(today)) {
+    return row(deal, "action_needed", `Payment due ${due}`, 4, due || "due", "due", dueOn(due, today));
   }
   return null;
+}
+
+/**
+ * Installments from the payment terms falling due in the coming weeks (buyer to collect, factory to pay),
+ * so "Next 7 days" / "This month" show what is coming, not only what is late. One row per side: the nearest.
+ * Skips the date the payment clock already warns about.
+ */
+function installmentRows(deal: Deal, today: string): EarlyWarning[] {
+  if (deal.payment?.status === "paid") return [];
+  const clockDue = asDay(deal.payment?.dueDate);
+  const horizon = horizonDays(today);
+  const out: EarlyWarning[] = [];
+  for (const side of ["buyer", "factory"] as const) {
+    const next = (deal.paymentSchedule?.checkpoints || [])
+      .filter((c) => c.side === side && (c.status === "upcoming" || c.status === "due") && (c.amountUsd || 0) > 0)
+      .map((c) => ({ c, due: asDay(c.dueDate) }))
+      .filter((x): x is { c: typeof x.c; due: string } => {
+        const delta = dayDelta(x.due, today);
+        return x.due != null && x.due !== clockDue && delta != null && delta >= 0 && delta <= horizon;
+      })
+      .sort((a, b) => a.due.localeCompare(b.due))[0];
+    if (!next) continue;
+    const amt = Math.round(next.c.amountUsd).toLocaleString("en-US");
+    const reason = side === "buyer" ? `Buyer installment due ${next.due} (USD ${amt})` : `Factory payment due ${next.due} (USD ${amt})`;
+    out.push(row(deal, "action_needed", reason, 4, next.due, `inst-${side}`, next.due));
+  }
+  return out;
+}
+
+/** Cargo arriving within the horizon while the buyer has not paid: the docs / release decision is coming. */
+function arrivalRow(deal: Deal, today: string): EarlyWarning | null {
+  const eta = asDay(deal.booking?.eta);
+  const delta = dayDelta(eta, today);
+  if (!eta || delta == null || delta < 1 || delta > horizonDays(today)) return null;
+  const status = deal.payment?.status;
+  if (!deal.payment || status === "paid" || status === "not_started" || status === "overdue") return null;
+  return row(deal, "action_needed", `Arrives ${eta}, buyer payment still open`, 4, eta, "arrival", eta);
 }
 
 function shipmentReleased(deal: Deal): boolean {
@@ -179,6 +245,7 @@ function deliveryRow(deal: Deal, today: string): EarlyWarning | null {
       2,
       eta || "eta",
       "delivery",
+      today,
     );
   }
   const mail = latestMail(deal);
@@ -198,6 +265,7 @@ function deliveryRow(deal: Deal, today: string): EarlyWarning | null {
       2,
       etd || "etd",
       "delivery",
+      today,
     );
   }
   return null;
@@ -207,7 +275,7 @@ function docsRow(deal: Deal, today: string): EarlyWarning | null {
   const missing = deal.docsPack?.missing?.length || 0;
   const etd = asDay(deal.booking?.etd);
   const etdDelta = dayDelta(etd, today);
-  if (missing > 0 && etdDelta != null && etdDelta >= -7 && etdDelta <= 14) {
+  if (missing > 0 && etdDelta != null && etdDelta >= -7 && etdDelta <= Math.max(14, horizonDays(today))) {
     return row(
       deal,
       "action_needed",
@@ -215,6 +283,7 @@ function docsRow(deal: Deal, today: string): EarlyWarning | null {
       4,
       etd || "docs",
       "docs",
+      dueOn(etd, today),
     );
   }
   return null;
@@ -244,10 +313,10 @@ function cutoffRow(deal: Deal, today: string): EarlyWarning | null {
   if (etdDelta != null && etdDelta < 0) return null;
   const hit = cutoffDates(text, latestMail(deal)).find((d) => {
     const delta = dayDelta(d, today);
-    return delta != null && delta >= -2 && delta <= 3;
+    return delta != null && delta >= -2 && delta <= horizonDays(today);
   });
   if (!hit) return null;
-  return row(deal, "action_needed", "Booking cut-off", 4, hit, "cutoff");
+  return row(deal, "action_needed", "Booking cut-off", 4, hit, "cutoff", dueOn(hit, today));
 }
 
 function mismatchRow(deal: Deal, today: string): EarlyWarning | null {
@@ -262,14 +331,14 @@ function mismatchRow(deal: Deal, today: string): EarlyWarning | null {
     const buyer = deal.po?.totalAmount;
     const factory = deal.pi?.totalAmount;
     if (!buyer || !factory || Math.abs(buyer - factory) / Math.max(buyer, factory) <= 0.05) return null;
-    return row(deal, "po_risk", "Buyer and factory amounts differ", 3, "mismatch", "mismatch");
+    return row(deal, "po_risk", "Buyer and factory amounts differ", 3, "mismatch", "mismatch", today);
   }
   const more = highs.length > 2 ? ` (+${highs.length - 2} more)` : "";
   const reason = `${highs
     .slice(0, 2)
     .map((i) => i.message)
     .join("; ")}${more}`;
-  return row(deal, "po_risk", reason, 3, "mismatch", "mismatch");
+  return row(deal, "po_risk", reason, 3, "mismatch", "mismatch", today);
 }
 
 function skipDeal(deal: Deal) {
@@ -295,6 +364,7 @@ export function collectEarlyWarnings(
         0,
         "failed",
         "failed",
+        today,
       ),
     );
   }
@@ -306,8 +376,10 @@ export function collectEarlyWarnings(
       docsRow(deal, today),
       cutoffRow(deal, today),
       mismatchRow(deal, today),
+      arrivalRow(deal, today),
     ];
     for (const hit of hits) if (hit) rows.push(hit);
+    rows.push(...installmentRows(deal, today));
     rows.push(...signalRows(deal, today));
   }
   rows.sort(
@@ -331,4 +403,24 @@ function uniqueIds(rows: EarlyWarning[]): EarlyWarning[] {
     seen.set(r.id, n + 1);
     return n ? { ...r, id: `${r.id}~${n}` } : r;
   });
+}
+
+/** Today in Asia/Kolkata (YYYY-MM-DD), the calendar the warnings use. */
+export function warningToday(now: number = Date.now()) {
+  return kolkataDay(now);
+}
+
+/** Which window a warning falls in: today (incl. overdue), the next 7 days, or later this month. */
+export function warningWindow(w: Pick<EarlyWarning, "dueDay">, today: string): WarningWindow {
+  const delta = dayDelta(w.dueDay, today) ?? 0;
+  if (delta <= 0) return "today";
+  if (delta <= 7) return "week";
+  return "month";
+}
+
+/** Rows split by window, plus the count in each. */
+export function splitByWindow(rows: EarlyWarning[], today: string) {
+  const out: Record<WarningWindow, EarlyWarning[]> = { today: [], week: [], month: [] };
+  for (const r of rows) out[warningWindow(r, today)].push(r);
+  return out;
 }
