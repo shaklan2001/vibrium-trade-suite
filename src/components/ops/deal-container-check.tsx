@@ -23,7 +23,7 @@ type Action = "ok" | "correct" | "escalate";
  * Container & CBM mistakes found in the deal's mails, files and PO / PI, caught before booking.
  * A person checks each one: confirms it is right, records the correction, or escalates it.
  */
-export function DealContainerCheck({ deal }: { deal: Deal }) {
+export function DealContainerCheck({ deal, onOpenCount }: { deal: Deal; onOpenCount?: (n: number) => void }) {
   const [checks, setChecks] = useState<DealCheck[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [showDone, setShowDone] = useState(false);
@@ -41,6 +41,12 @@ export function DealContainerCheck({ deal }: { deal: Deal }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The deal page shows how many are still to check on its Checks tab.
+  const openCount = checks ? checks.filter((c) => c.status === "open" || c.status === "escalated").length : 0;
+  useEffect(() => {
+    onOpenCount?.(openCount);
+  }, [openCount, onOpenCount]);
 
   if (failed || !checks || !checks.length) return null;
   const open = checks.filter((c) => c.status === "open" || c.status === "escalated");

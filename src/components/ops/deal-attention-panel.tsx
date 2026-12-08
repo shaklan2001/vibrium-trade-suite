@@ -10,6 +10,8 @@ export function DealAttentionPanel({ deal }: { deal: Deal }) {
   const status = useTradeStore((s) => s.mailboxBookStatus);
   const error = useTradeStore((s) => s.mailboxBookError);
   const rows = collectEarlyWarnings([deal]).filter((row) => row.dealId === deal.id);
+  // Nothing to warn about: no empty card (the deal page stays short).
+  if (!rows.length && status === "ready") return null;
 
   return (
     <Card>

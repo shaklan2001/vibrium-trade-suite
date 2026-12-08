@@ -1101,3 +1101,54 @@ a.cc-chip:hover {
 .ww-empty { margin: 0.25rem 0 0.5rem; color: var(--muted, #71717a); font-size: 0.85rem; }
 .ww-compact { padding: 0.6rem 0.75rem 0; }
 .ww-compact .ww-tabs { margin-bottom: 0.4rem; }
+
+/* Deal room: what needs attention, then tabs instead of one long column. */
+.deal-attention {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  padding: 0.65rem 1rem; border: 1px solid #f3d9a4; border-radius: 0.9rem;
+  background: #fffaf0; color: #8a5a00; font-size: 0.85rem;
+}
+.deal-attention-lead { font-weight: 700; margin-right: 0.25rem; }
+.deal-attention-chip {
+  display: inline-flex; align-items: center; padding: 0.2rem 0.6rem; border: 1px solid #f0cf8c;
+  border-radius: 999px; background: #fff; color: #7a4d00; font-size: 0.8rem; font-weight: 600; text-decoration: none;
+}
+.deal-attention-chip:hover { background: #fff3da; }
+.deal-attention-chip:focus-visible { outline: none; box-shadow: var(--ring); }
+
+.deal-tabs {
+  display: flex; gap: 0.25rem; overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+.deal-tab {
+  display: inline-flex; align-items: center; gap: 0.4rem; flex: none;
+  margin-bottom: -1px; padding: 0.6rem 0.9rem; border: 0; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--muted); font-size: 0.9rem; font-weight: 600;
+}
+.deal-tab:hover { color: var(--ink); }
+.deal-tab.is-active { border-bottom-color: var(--accent); color: var(--ink); }
+.deal-tab:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 0.4rem 0.4rem 0 0; }
+.deal-tab-count {
+  min-width: 1.25rem; padding: 0 0.35rem; border-radius: 999px;
+  background: var(--muted-bg); color: var(--muted); font-size: 0.72rem; font-weight: 700; text-align: center;
+}
+.deal-tab-count.is-alert { background: #fdecc8; color: #8a5a00; }
+.deal-panel { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.deal-panel[hidden] { display: none; }
+.deal-panel > section.mb-4, .deal-panel > .mb-4 { margin-bottom: 0; }
+
+/* Deal Board: stage groups as tabs (count + filter in one place). */
+.deal-groups { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.deal-group {
+  display: inline-flex; align-items: center; gap: 0.45rem; margin-bottom: -1px;
+  padding: 0.55rem 0.85rem; border: 0; border-bottom: 2px solid transparent; background: transparent;
+  color: var(--muted); font-size: 0.9rem; font-weight: 600;
+}
+.deal-group:hover { color: var(--ink); }
+.deal-group.is-active { border-bottom-color: var(--accent); color: var(--ink); }
+.deal-group:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 0.4rem 0.4rem 0 0; }
+.deal-group-count {
+  min-width: 1.5rem; padding: 0 0.4rem; border-radius: 999px; background: var(--muted-bg);
+  color: var(--muted); font-size: 0.75rem; font-weight: 700; text-align: center;
+}
+.deal-group.is-active .deal-group-count { background: var(--accent); color: #fff; }

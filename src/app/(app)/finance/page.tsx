@@ -61,6 +61,7 @@ import { resolveCommissionPaymentCurrency } from "@/lib/trade/commissionCurrency
 import { buildBookInsights } from "@/lib/trade/bookInsights";
 import { BookInsightsStrip } from "@/components/ops/book-insights-strip";
 import { StatementUpload } from "@/components/ops/statement-upload";
+import { useHashTab } from "@/lib/useHashTab";
 
 const TEAL = "#0d8a94"; // theme teal
 const AMBER = "#e08a2e"; // theme amber
@@ -74,7 +75,16 @@ function k(n: number, rate = USD_TO_INR) {
   return compactMoney(n, rate);
 }
 
+const FIN_TABS = ["summary", "orders", "cash", "bank"] as const;
+const FIN_TAB_LABELS: Record<(typeof FIN_TABS)[number], string> = {
+  summary: "Summary",
+  orders: "Orders",
+  cash: "Cash & detail",
+  bank: "Bank & expenses",
+};
+
 export default function FinanceDashboardPage() {
+  const [tab, setTab] = useHashTab(FIN_TABS);
   const deals = useVisibleDeals();
   const filter = useTradeStore((s) => s.commercialModelFilter);
   const rates = useAgencyCommissionStore((s) => s.rates);
@@ -377,9 +387,6 @@ export default function FinanceDashboardPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ProcessInsights />
-            <Link href="/home">
-              <Button variant="ghost">Command Center</Button>
-            </Link>
             {agencyMode ? (
               <Link href="/partners/commissions">
                 <Button variant="secondary">Commission rates</Button>
@@ -416,9 +423,28 @@ export default function FinanceDashboardPage() {
 
       <div className={bookLoading ? "pointer-events-none opacity-40" : undefined}>
 
-      <BookInsightsStrip insights={insights} bookRate={bookRate} />
+      <div className="deal-tabs mb-4" role="tablist" aria-label="Finance sections">
+        {FIN_TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            className={tab === t ? "deal-tab is-active" : "deal-tab"}
+            onClick={() => setTab(t)}
+          >
+            {t === "cash" ? (agencyMode ? "Commission" : "Cash & detail") : FIN_TAB_LABELS[t]}
+          </button>
+        ))}
+      </div>
 
-      <StatementUpload />
+      {/* Bank stays mounted: a half-filled tag form survives switching tabs. */}
+      <div hidden={tab !== "bank"}>
+        <StatementUpload />
+      </div>
+
+      {tab === "summary" ? (<>
+      <BookInsightsStrip insights={insights} bookRate={bookRate} />
 
       {agencyMode ? (
         <div className="mb-4 space-y-2">
@@ -683,7 +709,9 @@ export default function FinanceDashboardPage() {
           </div>
         </>
       )}
+      </>) : null}
 
+      {tab === "orders" ? (
       <Card className="mb-4 p-4">
         <h2 className="mb-1 text-base font-semibold tracking-tight text-[var(--ink)]">
           {agencyMode
@@ -696,7 +724,9 @@ export default function FinanceDashboardPage() {
           onSelectLines={openPaymentLines}
         />
       </Card>
+      ) : null}
 
+      {tab === "summary" ? (<>
       <div className="mb-4 grid gap-3 lg:grid-cols-2">
         <Card className="p-3">
           <div className="mb-1 text-[0.8rem] font-semibold text-zinc-600">
@@ -878,7 +908,9 @@ export default function FinanceDashboardPage() {
           </div>
         </Card>
       </div>
+      </>) : null}
 
+      {tab === "cash" ? (<>
       {!agencyMode ? (
         <>
           <div className="mb-2 text-[0.8rem] font-semibold text-zinc-600">
@@ -1326,6 +1358,7 @@ export default function FinanceDashboardPage() {
           </Card>
         </div>
       )}
+      </>) : null}
 
       </div>
 

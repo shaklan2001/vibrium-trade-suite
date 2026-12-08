@@ -17,7 +17,6 @@ import {
 import { STAGE_LABELS, ALL_STAGES } from "@/types/trade";
 import { dealCommercialModel } from "@/lib/trade/commercialModel";
 import { Select } from "@/components/ui/select";
-import { StatTile } from "@/components/ops/command-center-home";
 import { ModelTag, StageProgress } from "@/components/ops/deal-ui";
 import {
   compactUsd,
@@ -31,6 +30,15 @@ import {
 
 const PAGE_SIZE = 25;
 
+/** Stage groups: one row of tabs above the list (counts and filter in one place). */
+const GROUPS = [
+  { id: "all", label: "All", stages: null },
+  { id: "sourcing", label: "Sourcing", stages: new Set(["requirement", "outreach", "quoting", "selection", "artwork", "samples"]) },
+  { id: "production", label: "In production", stages: new Set(["pi_po", "packaging", "production"]) },
+  { id: "shipping", label: "Shipping & payment", stages: new Set(["booking", "docs_payment"]) },
+] as const;
+type GroupId = (typeof GROUPS)[number]["id"];
+
 export default function DealsPage() {
   const deals = useVisibleDeals();
   const createDeal = useTradeStore((s) => s.createDeal);
@@ -43,10 +51,11 @@ export default function DealsPage() {
   const setSearchQuery = useTradeStore((s) => s.setDealsSearchQuery);
   const mailboxStatus = useTradeStore((s) => s.mailboxBookStatus);
   const [page, setPage] = useState(1);
+  const [group, setGroup] = useState<GroupId>("all");
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, stageFilter, productionDueFilter, filter]);
+  }, [searchQuery, stageFilter, productionDueFilter, filter, group]);
 
   useEffect(() => {
     if (mailboxStatus === "idle") {
@@ -54,28 +63,27 @@ export default function DealsPage() {
     }
   }, [mailboxStatus]);
 
-  const pageCount = Math.max(1, Math.ceil(deals.length / PAGE_SIZE));
+  const shown = useMemo(() => {
+    const g = GROUPS.find((x) => x.id === group)!;
+    return g.stages ? deals.filter((d) => (g.stages as Set<string>).has(d.stage)) : deals;
+  }, [deals, group]);
+
+  const pageCount = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount);
   const pageDeals = useMemo(
-    () => deals.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
-    [deals, safePage],
+    () => shown.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [shown, safePage],
   );
 
   const [now, setNow] = useState(0);
   useEffect(() => setNow(Date.now()), []);
 
-  const boardStats = useMemo(() => {
-    const sourcing = new Set(["requirement", "outreach", "quoting", "selection", "artwork", "samples"]);
-    const production = new Set(["pi_po", "packaging", "production"]);
-    const shipping = new Set(["booking", "docs_payment"]);
-    let a = 0, b = 0, c = 0, v = 0;
+  const groupCounts = useMemo(() => {
+    const counts: Record<GroupId, number> = { all: deals.length, sourcing: 0, production: 0, shipping: 0 };
     for (const d of deals) {
-      if (sourcing.has(d.stage)) a += 1;
-      else if (production.has(d.stage)) b += 1;
-      else if (shipping.has(d.stage)) c += 1;
-      if (dealValueUsd(d)) v += 1;
+      for (const g of GROUPS) if (g.stages && (g.stages as Set<string>).has(d.stage)) counts[g.id] += 1;
     }
-    return { sourcing: a, production: b, shipping: c, withValue: v };
+    return counts;
   }, [deals]);
 
   // Only treat empty as "still loading" when hydrate has not finished.
@@ -89,10 +97,10 @@ export default function DealsPage() {
         title="Deal Board"
         description={
           filter === "all"
-            ? "Open book of business — search by deal, party, or team email (e.g. kalpana)."
+            ? "Search by deal, party or team email."
             : filter === "trader_principal"
-              ? "Trader principal book (Global Praise) — mailbox deals only for this filter."
-              : "Agency commission book (SNSPL referee)."
+              ? "Trader book (Global Praise)."
+              : "Agency commission book (SNSPL)."
         }
         actions={
           <div className="flex flex-wrap gap-2">
@@ -173,42 +181,27 @@ export default function DealsPage() {
 
       {showLoader ? (
         <>
-          <div className="cc-tiles cc-tiles-4 mb-5" role="status" aria-label="Loading deals">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="cc-sk cc-sk-tile" />
-            ))}
-          </div>
           <ListSkeleton rows={8} />
         </>
       ) : (
         <>
-          <div className="cc-tiles cc-tiles-4 mb-5">
-            <StatTile
-              label="Matching deals"
-              value={deals.length.toLocaleString()}
-              caption={`${boardStats.withValue.toLocaleString()} with an order value`}
-            />
-            <StatTile
-              label="Sourcing"
-              value={boardStats.sourcing.toLocaleString()}
-              caption="requirement to samples"
-              tone="info"
-            />
-            <StatTile
-              label="In production"
-              value={boardStats.production.toLocaleString()}
-              caption="PI/PO to production"
-              tone="warn"
-            />
-            <StatTile
-              label="Shipping & payment"
-              value={boardStats.shipping.toLocaleString()}
-              caption="booking, docs, payment"
-              tone="good"
-            />
+          <div className="deal-groups" role="tablist" aria-label="Deals by stage">
+            {GROUPS.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                role="tab"
+                aria-selected={group === g.id}
+                className={group === g.id ? "deal-group is-active" : "deal-group"}
+                onClick={() => setGroup(g.id)}
+              >
+                {g.label}
+                <span className="deal-group-count">{groupCounts[g.id].toLocaleString()}</span>
+              </button>
+            ))}
           </div>
 
-          {deals.length === 0 ? (
+          {shown.length === 0 ? (
             <div className="cc-empty deal-empty">
               <p>
                 {searchQuery.trim()
@@ -264,11 +257,11 @@ export default function DealsPage() {
                           <StageProgress stage={d.stage} />
                         </div>
                         <div className="deal-cell-parties">
-                          <span className={buyer ? "" : "is-missing"}>
-                            {buyer || "No buyer yet"}
+                          <span className={buyer ? "" : "is-missing"} title={buyer ? "Buyer" : "No buyer in the mails yet"}>
+                            {buyer || "—"}
                           </span>
-                          <span className={supplier ? "" : "is-missing"}>
-                            {supplier || "No supplier yet"}
+                          <span className={supplier ? "" : "is-missing"} title={supplier ? "Supplier" : "No supplier in the mails yet"}>
+                            {supplier || "—"}
                           </span>
                         </div>
                         <div className="deal-col-num deal-cell-value">
@@ -291,7 +284,7 @@ export default function DealsPage() {
               <PaginationBar
                 page={safePage}
                 pageSize={PAGE_SIZE}
-                total={deals.length}
+                total={shown.length}
                 onPageChange={setPage}
               />
             </div>
