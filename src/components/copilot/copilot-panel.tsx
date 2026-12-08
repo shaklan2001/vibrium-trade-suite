@@ -8,6 +8,8 @@ import { Button, Card, CardHeader, Input } from "@/components/ui/primitives";
 import { MarkdownMessage } from "@/components/copilot/markdown-message";
 import { DealUpdateCard, type DealUpdateCardState } from "@/components/copilot/deal-update-card";
 import { PeopleUpdateCard, type PeopleCardState } from "@/components/copilot/people-update-card";
+import { DealChangeCard, type DealChangeCardState } from "@/components/copilot/deal-change-card";
+import type { DealChangeProposal } from "@/lib/trade/copilot/dealChange";
 import type { PeopleProposal } from "@/lib/trade/people/peopleCommands";
 import type { DealUpdateProposal } from "@/lib/trade/dealUpdate";
 import { onOpenCopilot } from "@/lib/trade/dealUpdateEvents";
@@ -130,6 +132,9 @@ type ChatMessage = {
   /** A team change ("Kalpana is handling PO …") — confirm card, saved only on confirm. */
   people?: PeopleProposal;
   peopleCard?: PeopleCardState;
+  /** A material change ("change the PO value of PO 9086 to $12,000") — confirm card, saved only on confirm. */
+  change?: DealChangeProposal;
+  changeCard?: DealChangeCardState;
 };
 
 const UPDATE_EXAMPLES = [
@@ -284,7 +289,7 @@ export function CopilotPanel({
       }
       // An update ("received $5K on WhatsApp") comes back as a proposal to confirm, not an answer.
       if ((res.headers.get("Content-Type") || "").includes("application/json")) {
-        const j = (await res.json().catch(() => ({}))) as { type?: string; proposal?: DealUpdateProposal | PeopleProposal };
+        const j = (await res.json().catch(() => ({}))) as { type?: string; proposal?: DealUpdateProposal | PeopleProposal | DealChangeProposal };
         if (j.type === "people_update_proposal" && j.proposal) {
           const people = j.proposal as PeopleProposal;
           const intro =
@@ -299,6 +304,18 @@ export function CopilotPanel({
             return copy;
           });
           return "I've got that ready. Check it on screen and press confirm to save it.";
+        }
+        if (j.type === "deal_change_proposal" && j.proposal) {
+          const change = j.proposal as unknown as DealChangeProposal;
+          if (change.deal) activeDealIdsRef.current = [change.deal.id];
+          const what = change.changes.map((c) => `**${c.label}** to **${c.to}**`).join(", ");
+          const intro = change.deal ? `Got it: ${what} on **${change.deal.code}**. Check it below and confirm to change it.` : `Got it: ${what}. Pick the deal below, then confirm.`;
+          setMessages((m) => {
+            const copy = [...m];
+            copy[copy.length - 1] = { role: "assistant", content: intro, change, changeCard: { status: "draft" } };
+            return copy;
+          });
+          return "I've got that change ready. Check it on screen and press confirm to save it.";
         }
         if (j.type !== "deal_update_proposal" || !j.proposal) throw new Error("Copilot sent an unexpected reply");
         const proposal = j.proposal as DealUpdateProposal;
@@ -569,12 +586,23 @@ export function CopilotPanel({
             className={
               m.role === "user"
                 ? "ml-8 rounded-lg bg-teal-50 px-3 py-2 text-sm text-zinc-800"
-                : m.proposal || m.people
+                : m.proposal || m.people || m.change
                   ? "space-y-2"
                   : "mr-8 rounded-lg bg-zinc-100 px-3 py-2.5"
             }
           >
-            {m.role === "assistant" && m.people ? (
+            {m.role === "assistant" && m.change ? (
+              <>
+                <div className="mr-8 rounded-lg bg-zinc-100 px-3 py-2.5">
+                  <MarkdownMessage content={m.content} />
+                </div>
+                <DealChangeCard
+                  proposal={m.change}
+                  state={m.changeCard || { status: "draft" }}
+                  onState={(changeCard) => setMessages((all) => all.map((x, j) => (j === i ? { ...x, changeCard } : x)))}
+                />
+              </>
+            ) : m.role === "assistant" && m.people ? (
               <>
                 <div className="mr-8 rounded-lg bg-zinc-100 px-3 py-2.5">
                   <MarkdownMessage content={m.content} />

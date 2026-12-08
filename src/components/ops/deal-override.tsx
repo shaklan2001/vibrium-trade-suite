@@ -78,7 +78,11 @@ export function DealOverride({ deal }: { deal: Deal }) {
       toast.message("Nothing changed.");
       return;
     }
-    void send({ fields, ...(stageChanged ? { stage } : {}) }, "Saved. The deal now uses your figures.");
+    const summary = [
+      ...Object.entries(fields).map(([f, v]) => `${OVERRIDE_LABELS[f as OverrideField]} ${show(f as OverrideField, readValue(deal, f as OverrideField))} → ${v}`),
+      ...(stageChanged ? [`Stage ${STAGE_LABELS[deal.stage]} → ${STAGE_LABELS[stage as keyof typeof STAGE_LABELS]}`] : []),
+    ].join("; ");
+    void send({ fields, summary, ...(stageChanged ? { stage } : {}) }, "Saved. The deal now uses your figures.");
   }
 
   const changed = [...(ov?.fields ?? [])];
@@ -193,9 +197,10 @@ function OverrideRow({ label, now, was, busy, onUndo }: { label: string; now: st
 }
 
 /** Read this one deal again (with its overrides) and put the corrected figures on it now. */
-async function refreshDeal(deal: Deal) {
+export async function refreshDeal(deal: { id: string; mailboxSourceId?: string | null }) {
+  if (!deal.mailboxSourceId) return;
   try {
-    const res = await fetch(`/api/processed-deals/evidence?id=${encodeURIComponent(deal.mailboxSourceId!)}`, { cache: "no-store" });
+    const res = await fetch(`/api/processed-deals/evidence?id=${encodeURIComponent(deal.mailboxSourceId)}`, { cache: "no-store" });
     if (!res.ok) return;
     const { deal: fresh } = (await res.json()) as { deal?: Deal | null };
     if (!fresh) return;

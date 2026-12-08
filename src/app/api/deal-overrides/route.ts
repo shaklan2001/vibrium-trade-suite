@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { addDealNote } from "@/lib/mail/dealRecords";
+import { getMailStore } from "@/lib/mail/store";
 import { getCopilotBook, invalidateCopilotBook } from "@/lib/trade/copilot/book";
 import { invalidatePaymentLedger } from "@/lib/trade/copilot/paymentsContext";
 import { dealOverrideFor, OverrideError, saveDealOverride } from "@/lib/trade/dealOverrideStore";
@@ -46,6 +48,12 @@ export async function POST(request: Request) {
     const rowId = await rowIdFor(ref);
     if (!rowId) return NextResponse.json({ error: "Deal not found" }, { status: 404 });
     const override = await saveDealOverride(rowId, body);
+    // A material change leaves a team note, so Copilot and the reply drafts know the figure was changed.
+    const summary = typeof body.summary === "string" ? body.summary.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+    if (summary) {
+      const by = typeof body.by === "string" ? body.by : "team";
+      await addDealNote(getMailStore(), { dealKey: rowId, author: by, text: `Changed by hand: ${summary}` }).catch(() => undefined);
+    }
     // Copilot answers, ledgers and payment schedules read the new figures.
     invalidateCopilotBook();
     invalidatePaymentLedger();

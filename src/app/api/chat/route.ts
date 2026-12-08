@@ -4,6 +4,7 @@ import { streamCompletion } from "@/lib/vibrium/chat";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { buildGroundedChatMessage } from "@/lib/trade/copilotGrounding";
 import { proposeDealUpdate } from "@/lib/trade/copilot/dealUpdates";
+import { proposeDealChange } from "@/lib/trade/copilot/dealChange";
 import { getVibriumConfig } from "@/lib/vibrium/config";
 import type { CommercialModelFilter } from "@/lib/trade/commercialModel";
 
@@ -88,6 +89,19 @@ export async function POST(req: NextRequest) {
     if (peopleProposal) {
       return NextResponse.json(
         { type: "people_update_proposal", proposal: peopleProposal },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    // "Change the PO value of PO 9086 to $12,000", "move PO 9086 to booking": a material change to
+    // confirm in a card (saved as a hand-set correction on the deal, with who and when).
+    const changeProposal = await proposeDealChange(userMessage, ctx).catch((err) => {
+      console.warn("[chat] deal change proposal failed", err instanceof Error ? err.message : err);
+      return null;
+    });
+    if (changeProposal) {
+      return NextResponse.json(
+        { type: "deal_change_proposal", proposal: changeProposal },
         { headers: { "Cache-Control": "no-store" } },
       );
     }

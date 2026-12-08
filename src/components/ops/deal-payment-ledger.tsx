@@ -154,6 +154,7 @@ export function DealPaymentLedger({ deal }: { deal: Deal }) {
                   </span>
                   <Badge tone={st.tone}>{st.label}</Badge>
                   {o.sharedUnsplit ? <span className="text-xs text-zinc-500">{o.sharedUnsplit} shared payment(s) not split per PO</span> : null}
+                  <PaymentButton deal={deal} order={o} />
                 </div>
                 <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
                   <div>
@@ -359,6 +360,117 @@ function MatchFix({ entryId, po, manual }: { entryId: string; po: string | null;
         </button>
         <button type="button" className="du-confirm" onClick={() => void send({ po: target }, `Moved to PO ${target.trim()}.`)} disabled={busy || !by.trim() || !target.trim()}>
           {busy ? "Saving…" : "Move payment"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+/**
+ * "Payment received" on a PO: one click opens a short form (amount filled with what is still due),
+ * and saving books it exactly like a payment told to Copilot (ledger row, team note, feed entry).
+ */
+function PaymentButton({ deal, order }: { deal: Deal; order: OrderLedger }) {
+  const [open, setOpen] = useState(false);
+  const [side, setSide] = useState<"buyer" | "factory">("buyer");
+  const [amount, setAmount] = useState("");
+  const [currency, setCurrency] = useState(order.currency || "USD");
+  const [date, setDate] = useState(today());
+  const [reference, setReference] = useState("");
+  const [by, setBy] = useState(storedAuthor() || "");
+  const [busy, setBusy] = useState(false);
+
+  function start() {
+    // What the buyer still owes on this PO (or the PO value when nothing is recorded yet).
+    const due = order.outstanding != null && order.outstanding > 0 ? order.outstanding : order.basisValue;
+    setAmount(due ? String(Math.round(due * 100) / 100) : "");
+    setCurrency(order.currency || "USD");
+    setSide("buyer");
+    setDate(today());
+    setReference("");
+    setOpen(true);
+  }
+
+  async function save() {
+    const n = Number(amount.replace(/,/g, ""));
+    if (!Number.isFinite(n) || n <= 0) return void toast.error("Enter the amount.");
+    if (!by.trim()) return void toast.error("Add your name first.");
+    rememberAuthor(by);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/copilot/updates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply",
+          confirmed: true,
+          id: crypto.randomUUID(),
+          type: "payment",
+          dealId: deal.id,
+          po: order.po,
+          channel: "other",
+          note: "",
+          author: by.trim(),
+          sourceText: "Payment button on the PO",
+          payment: { kind: side === "buyer" ? "payment_received" : "payment_sent", side, amount: n, currency: currency.toUpperCase(), date, reference: reference.trim() || null },
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as { error?: string; update?: Parameters<typeof emitDealUpdatesChanged>[0] };
+      if (!res.ok) return void toast.error(j.error || "Could not save");
+      toast.success(side === "buyer" ? "Payment received recorded." : "Factory payment recorded.");
+      setOpen(false);
+      emitDealUpdatesChanged(j.update ?? null);
+    } catch {
+      toast.error("Could not reach the server. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button type="button" className="du-text-btn ml-auto" onClick={start}>
+        <Plus className="h-3 w-3" aria-hidden /> Payment received
+      </button>
+    );
+  }
+  return (
+    <div className="mt-1 grid w-full gap-2 sm:grid-cols-4">
+      <label className="du-field">
+        <span className="du-label">What happened</span>
+        <select className="du-input" value={side} onChange={(e) => setSide(e.target.value as "buyer" | "factory")}>
+          <option value="buyer">Received from buyer</option>
+          <option value="factory">Paid to factory</option>
+        </select>
+      </label>
+      <label className="du-field">
+        <span className="du-label">Amount</span>
+        <input className="du-input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
+      </label>
+      <label className="du-field">
+        <span className="du-label">Currency</span>
+        <input className="du-input" value={currency} onChange={(e) => setCurrency(e.target.value)} maxLength={3} />
+      </label>
+      <label className="du-field">
+        <span className="du-label">Date</span>
+        <input className="du-input" type="date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
+      </label>
+      <label className="du-field sm:col-span-2">
+        <span className="du-label">Bank reference (optional)</span>
+        <input className="du-input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="UTR / SWIFT ref" maxLength={60} />
+      </label>
+      <label className="du-field sm:col-span-2">
+        <span className="du-label">Your name</span>
+        <input className="du-input" value={by} onChange={(e) => setBy(e.target.value)} placeholder="e.g. Radha" maxLength={80} />
+      </label>
+      <div className="flex items-center justify-end gap-2 sm:col-span-4">
+        <button type="button" className="du-text-btn" onClick={() => setOpen(false)} disabled={busy}>
+          Cancel
+        </button>
+        <button type="button" className="du-confirm" onClick={() => void save()} disabled={busy}>
+          {busy ? "Saving…" : side === "buyer" ? "Save payment received" : "Save factory payment"}
         </button>
       </div>
     </div>
