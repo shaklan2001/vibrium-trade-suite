@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Landmark, Mail, MessageCircle, Plus } from "lucide-react";
+import { Landmark, Mail, MessageCircle, PencilLine, Plus, RotateCcw } from "lucide-react";
+import { toast } from "sonner";
 import { Badge, Card, CardHeader } from "@/components/ui/primitives";
 import { EXPENSE_HEAD_LABELS, type ExpenseTag } from "@/lib/mail/expenseHeads";
 import type { PaymentEntry } from "@/lib/mail/payments";
 import { BASIS_LABELS, buildPaymentLedger, ordersForDeal, type OrderLedger } from "@/lib/trade/paymentLedger";
 import { useTradeStore } from "@/lib/trade/store";
-import { onDealUpdatesChanged, openCopilot } from "@/lib/trade/dealUpdateEvents";
+import { emitDealUpdatesChanged, onDealUpdatesChanged, openCopilot, rememberAuthor, storedAuthor } from "@/lib/trade/dealUpdateEvents";
 import type { Deal } from "@/types/trade";
 
 const STATUS: Record<OrderLedger["status"], { label: string; tone: "neutral" | "success" | "warning" | "info" | "danger" }> = {
@@ -117,7 +118,16 @@ export function DealPaymentLedger({ deal }: { deal: Deal }) {
   // Bank lines tagged as an expense and charged to this deal (travel, samples, courier…).
   const costs = useMemo(() => bank.filter((b) => b.status === "expense" && b.expense?.dealId === deal.id).sort((a, b) => b.date.localeCompare(a.date)), [bank, deal.id]);
 
-  if ((failed || (orders && !orders.length)) && !costs.length) return null;
+  // Payments a person took off this deal ("not a deal payment"): listed so it can be undone.
+  const removed = useMemo(() => {
+    if (!entries) return [];
+    const mine = new Set([...(deal.mailboxPoNumbers || []), deal.po?.docNumber || ""].filter(Boolean).map((p) => p.toUpperCase().replace(/[^A-Z0-9]/g, "")));
+    return entries.filter(
+      (e) => e.matchedBy?.notPayment && (e.dealKey === deal.mailboxSourceId || e.matchedBy.wasPos.some((p) => mine.has(p.toUpperCase().replace(/[^A-Z0-9]/g, "")))),
+    );
+  }, [entries, deal.mailboxPoNumbers, deal.po?.docNumber, deal.mailboxSourceId]);
+
+  if ((failed || (orders && !orders.length)) && !costs.length && !removed.length) return null;
 
   return (
     <Card className="mb-4">
@@ -212,6 +222,13 @@ export function DealPaymentLedger({ deal }: { deal: Deal }) {
                           <Mail className="h-3 w-3" aria-hidden /> email
                         </Link>
                       ) : null}
+                      {l.manual ? (
+                        <span className="du-offmail-tag" title={l.manual.note || undefined}>
+                          <PencilLine className="h-3 w-3" aria-hidden /> put on this PO by {l.manual.by}
+                          {l.manual.wasPos.length ? ` (read as ${l.manual.wasPos.join(", ")})` : ""}
+                        </span>
+                      ) : null}
+                      <MatchFix entryId={l.entryId} po={o.po} manual={Boolean(l.manual)} />
                     </li>
                   ))}
                 </ul>
@@ -220,6 +237,22 @@ export function DealPaymentLedger({ deal }: { deal: Deal }) {
           })}
         </div>
       )}
+      {removed.length ? (
+        <div className="border-t border-zinc-100 px-4 py-3">
+          <p className="text-xs font-medium text-zinc-700">Taken off this deal by hand (not a deal payment)</p>
+          <ul className="mt-1.5 space-y-1">
+            {removed.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-x-2 text-xs text-zinc-600">
+                <span className="w-20 shrink-0 tabular-nums text-zinc-500">{e.valueDate || e.mailDate.slice(0, 10)}</span>
+                <span className="font-medium text-zinc-800">{money(e.amount, e.currency)}</span>
+                <span>· {e.subject.slice(0, 60)}</span>
+                <span>· by {e.matchedBy!.by}{e.matchedBy!.note ? `: ${e.matchedBy!.note}` : ""}</span>
+                <MatchFix entryId={e.id} po={null} manual />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {costs.length ? (
         <div className="border-t border-zinc-100 px-4 py-3">
           <p className="text-xs font-medium text-zinc-700">Costs charged to this deal (from bank lines)</p>
@@ -238,5 +271,96 @@ export function DealPaymentLedger({ deal }: { deal: Deal }) {
         </div>
       ) : null}
     </Card>
+  );
+}
+
+/** "Wrong PO?" on a payment line: move it to another PO, take it off (not a deal payment), or undo. */
+function MatchFix({ entryId, po, manual }: { entryId: string; po: string | null; manual: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState("");
+  const [by, setBy] = useState(storedAuthor() || "");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const deals = useTradeStore((s) => s.deals);
+
+  async function send(body: Record<string, unknown>, done: string) {
+    if (!by.trim()) {
+      setOpen(true);
+      toast.error("Add your name first.");
+      return;
+    }
+    if (typeof body.po === "string") {
+      const want = body.po.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const known = deals.some((d) => [...(d.mailboxPoNumbers || []), d.po?.docNumber || ""].some((p) => p && p.toUpperCase().replace(/[^A-Z0-9]/g, "") === want));
+      if (!known) {
+        toast.error(`PO ${body.po.trim()} is not in the book. Check the number.`);
+        return;
+      }
+    }
+    rememberAuthor(by);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/payments/match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entryId, by, note, ...body }),
+      });
+      const j = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        toast.error(j.error || "Could not save");
+        return;
+      }
+      setOpen(false);
+      toast.success(done);
+      emitDealUpdatesChanged();
+    } catch {
+      toast.error("Could not reach the server. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <span className="ml-auto inline-flex gap-2">
+        {manual ? (
+          <button type="button" className="du-text-btn" onClick={() => void send({ reset: true }, "Back to what was read from the mail.")} disabled={busy}>
+            <RotateCcw className="h-3 w-3" aria-hidden /> Undo
+          </button>
+        ) : null}
+        {po ? (
+          <button type="button" className="du-text-btn" onClick={() => setOpen(true)}>
+            <PencilLine className="h-3 w-3" aria-hidden /> Wrong PO?
+          </button>
+        ) : null}
+      </span>
+    );
+  }
+  return (
+    <div className="mt-1 grid w-full gap-2 sm:grid-cols-3">
+      <label className="du-field">
+        <span className="du-label">Belongs to PO</span>
+        <input className="du-input" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={po ? `not ${po}` : "PO number"} maxLength={60} />
+      </label>
+      <label className="du-field">
+        <span className="du-label">Your name</span>
+        <input className="du-input" value={by} onChange={(e) => setBy(e.target.value)} placeholder="e.g. Radha" maxLength={80} />
+      </label>
+      <label className="du-field">
+        <span className="du-label">Why (optional)</span>
+        <input className="du-input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. buyer paid PO 9087" maxLength={500} />
+      </label>
+      <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-3">
+        <button type="button" className="du-text-btn mr-auto" onClick={() => void send({ notPayment: true }, "Taken off the deal.")} disabled={busy || !by.trim()}>
+          Not a deal payment
+        </button>
+        <button type="button" className="du-text-btn" onClick={() => setOpen(false)} disabled={busy}>
+          Cancel
+        </button>
+        <button type="button" className="du-confirm" onClick={() => void send({ po: target }, `Moved to PO ${target.trim()}.`)} disabled={busy || !by.trim() || !target.trim()}>
+          {busy ? "Saving…" : "Move payment"}
+        </button>
+      </div>
+    </div>
   );
 }

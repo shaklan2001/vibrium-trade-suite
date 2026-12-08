@@ -49,6 +49,8 @@ export type PaymentEntry = {
   confidence: number | null;
   error: string | null;
   updatedAt: string;
+  /** Set when a person moved the payment to another PO or said it is not a payment (paymentOverride.ts). */
+  matchedBy?: import("@/lib/trade/paymentOverride").PaymentMatchOverride | null;
 };
 
 const PAY_TEXT =

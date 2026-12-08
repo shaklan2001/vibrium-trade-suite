@@ -4,6 +4,7 @@
  * the result briefly — the ledger changes only when the mail sync reads a new payment email.
  */
 import { getMailStore, mailStoreConfigured } from "@/lib/mail/store";
+import { withPaymentOverrides } from "@/lib/trade/dealOverrideStore";
 import type { PaymentEntry } from "@/lib/mail/payments";
 import { BASIS_LABELS, buildPaymentLedger, ordersForDeal, type OrderLedger, type PaymentLedger } from "@/lib/trade/paymentLedger";
 import type { Deal } from "@/types/trade";
@@ -22,7 +23,7 @@ export async function getPaymentLedger(deals: Deal[]): Promise<PaymentLedger | n
   if (!mailStoreConfigured()) return null;
   if (cached && Date.now() - cached.at < TTL_MS && cached.size === deals.length) return cached.ledger;
   try {
-    const rows: PaymentEntry[] = await getMailStore().listPayments({ status: "done", limit: 5000 });
+    const rows: PaymentEntry[] = await withPaymentOverrides(await getMailStore().listPayments({ status: "done", limit: 5000 }));
     const ledger = buildPaymentLedger(rows, deals);
     cached = { at: Date.now(), ledger, size: deals.length };
     return ledger;

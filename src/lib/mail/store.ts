@@ -63,7 +63,7 @@ export type JobUpdate = Partial<
   >
 >;
 
-export type MailRecordKind = "deal_note" | "next_action" | "next_action_log" | "notification" | "quote_use" | "bank_line" | "deal_update" | "persona" | "deal_owner" | "check_review";
+export type MailRecordKind = "deal_note" | "next_action" | "next_action_log" | "notification" | "quote_use" | "bank_line" | "deal_update" | "persona" | "deal_owner" | "check_review" | "deal_override" | "payment_override";
 
 export type MailRecordInput = {
   kind: MailRecordKind;

@@ -6,6 +6,7 @@
  * same numbers as Command Center. Cached in memory for a few minutes; the
  * first question after a cold start pays the load.
  */
+import { withOverrides } from "@/lib/trade/dealOverrideStore";
 import { isLiveDealRow } from "@/lib/mail/viewWindow";
 import { getSql } from "@/lib/db";
 import { invokeTradeSuiteRds, isRdsProxyEnabled } from "@/lib/rdsProxy";
@@ -147,7 +148,7 @@ async function loadBook(): Promise<CopilotBook> {
 
   const deals = enrichMailboxDeals(
     uniqueDealIds(
-      rows
+      (await withOverrides(rows))
         .filter((row) => row.status === "completed")
         .filter((row) => {
           const result = row.result_json as { isTradeDeal?: boolean } | null;
@@ -188,6 +189,11 @@ export async function getCopilotBook(opts: { force?: boolean } = {}): Promise<Co
       inflight = null;
     });
   return inflight;
+}
+
+/** A deal was changed by hand: the next question reads the book again. */
+export function invalidateCopilotBook(): void {
+  cached = null;
 }
 
 /** Fire-and-forget warm-up (e.g. when a chat session starts). */

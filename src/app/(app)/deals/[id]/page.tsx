@@ -20,6 +20,7 @@ import { DealNextAction } from "@/components/ops/deal-next-action";
 import { DealNotes } from "@/components/ops/deal-notes";
 import { DealPoCheck } from "@/components/ops/deal-po-check";
 import { DealContainerCheck } from "@/components/ops/deal-container-check";
+import { DealOverride } from "@/components/ops/deal-override";
 import { dealCommercialModel } from "@/lib/trade/commercialModel";
 import { BookSwitch } from "@/components/ops/book-switch";
 import { findDealByRef } from "@/lib/trade/dealLink";
@@ -218,6 +219,7 @@ export default function DealRoomPage() {
         <div className="deal-main">
           <DealNextAction deal={deal} />
           <DealOverviewCard deal={deal} sources={sources} />
+          <DealOverride deal={deal} />
           <DealPoCheck deal={deal} />
           <DealContainerCheck deal={deal} />
           <DealPaymentLedger deal={deal} />

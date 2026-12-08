@@ -15,6 +15,7 @@ import { preferredStage } from "@/lib/mail/agentStage";
 import { mailHref } from "@/lib/mail/mailLink";
 import { EUR_TO_USD, GBP_TO_USD, USD_TO_INR } from "./currencyDisplay";
 import { cleanPoNumbers, dealCodeFor, poNumbersIn } from "./dealReference";
+import { applyFigureOverrides, applyStageOverride, type DealOverride } from "./dealOverride";
 import { documentSide, isInvoiceDoc, isNonCommercialFile, isTraderParty } from "./documentSide";
 import { ingestFileOpenUrl } from "./ingestFiles";
 import { isLocalChargesNarrative } from "./localCharges";
@@ -56,6 +57,8 @@ export type ProcessedDealRow = {
   document_url?: string | null;
   /** Party + mail header tokens for Deal Board search (no bodies). */
   search_text?: string | null;
+  /** Figures / stage set by hand on the deal page (attached by dealOverrideStore.ts). */
+  overrides?: DealOverride | null;
   has_evidence?: boolean | null;
 };
 
@@ -1129,6 +1132,12 @@ export function mapProcessedDeal(
 
   // Every PI / PO / invoice on the deal, sorted into buyer, factory and freight.
   const commercial = applyCommercialDocs(deal, row, result, slot, executionId, evidence);
+  // A person's figures win over what was read, before value, commission and schedule are worked out.
+  const pinned = applyFigureOverrides(deal, row.overrides);
+  applyStageOverride(deal, row.overrides);
+  if (pinned.buyerTotal != null) commercial.buyerTotalUsd = pinned.buyerTotal;
+  if (pinned.factoryTotal != null) commercial.factoryTotalUsd = pinned.factoryTotal;
+  if (pinned.buyerTotal != null || pinned.factoryTotal != null) commercial.freightOnly = false;
   if (commercial.freightOnly) localChargesOnly = true;
   if (commercial.buyerTotalUsd != null || commercial.factoryTotalUsd != null) {
     extractedAmount = commercial.buyerTotalUsd ?? commercial.factoryTotalUsd;

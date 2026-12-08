@@ -6,6 +6,7 @@ import {
   type EvidencePayload,
   type ProcessedDealRow,
 } from "@/lib/trade/processedDealMapper";
+import { dealOverrideFor } from "@/lib/trade/dealOverrideStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,7 +61,7 @@ export async function GET(request: Request) {
     }
 
     const evidence = (row.evidence_json || {}) as EvidencePayload;
-    const deal = mapProcessedDeal(row, { fullEvidence: true });
+    const deal = mapProcessedDeal({ ...row, overrides: await dealOverrideFor(row.id).catch(() => null) }, { fullEvidence: true });
 
     return NextResponse.json(
       {
