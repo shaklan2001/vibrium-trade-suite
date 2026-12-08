@@ -81,7 +81,13 @@ export function buildInboxItem(threadKey: string, rows: InboxMessageRow[], ctx: 
   if (!rows.length) return null;
   const thread = rows.map((r) => toMessage(r, ctx));
   const externalIdx = thread.map((m) => !m.internal && Boolean(m.from)).lastIndexOf(true);
-  const latestIdx = externalIdx >= 0 ? externalIdx : thread.length - 1;
+  // A mail the mailbox owner sent himself (Swinder's own mail in Swinder's mailbox) is never the one to
+  // reply to: with no outside mail, take the newest from anyone else (a colleague), else none.
+  const ownerOf = (i: number) => (ctx.mailboxes.get(rows[i]!.connection_id)?.email || "").toLowerCase();
+  const fromOwner = (i: number) => Boolean(thread[i]!.from) && thread[i]!.from === ownerOf(i);
+  const otherIdx = thread.map((m, i) => Boolean(m.from) && !fromOwner(i)).lastIndexOf(true);
+  const latestIdx = externalIdx >= 0 ? externalIdx : otherIdx >= 0 ? otherIdx : thread.length - 1;
+  const ownMailOnly = fromOwner(latestIdx);
   const latest = thread[latestIdx]!;
   const latestRow = rows[latestIdx]!;
   const repliedAfter = externalIdx >= 0 && thread.slice(externalIdx + 1).some((m) => m.internal);
@@ -112,6 +118,12 @@ export function buildInboxItem(threadKey: string, rows: InboxMessageRow[], ctx: 
   } else {
     outcome = "draft_ready";
     note = null;
+  }
+
+  if (ownMailOnly && (outcome === "draft_ready" || outcome === "needs_you")) {
+    // Agents never draft a reply to the inbox owner's own mail.
+    outcome = "waiting";
+    note = "Last mail is your own — waiting for their reply.";
   }
 
   const wantsDraft = outcome === "draft_ready" || outcome === "needs_you";
