@@ -21,7 +21,8 @@ export function onDealUpdatesChanged(cb: (update: DealUpdateRecord | null) => vo
   return () => window.removeEventListener(CHANGED, fn);
 }
 
-export type OpenCopilotDetail = { prefill?: string };
+/** `dealId`: the deal Copilot works on ("this order") when the page has no deal of its own, e.g. a PO on Orders by buyer. */
+export type OpenCopilotDetail = { prefill?: string; dealId?: string };
 
 export function openCopilot(detail: OpenCopilotDetail = {}): void {
   if (typeof window === "undefined") return;
