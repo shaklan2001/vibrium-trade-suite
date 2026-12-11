@@ -4,15 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { ArrowRight } from "lucide-react";
-import { useWorkspaceProcess } from "@/components/layout/workspace-process";
 import {
   CommandCenterSkeleton,
   CommandHero,
   MorningBrief,
-  OverdueAgeChart,
   PriorityList,
-  ProcessCard,
-  PulseStrip,
   StatTile,
 } from "@/components/ops/command-center-home";
 import { OffMailUpdates } from "@/components/ops/off-mail-updates";
@@ -77,7 +73,6 @@ export default function CommandCenterHubPage() {
   const filter = useTradeStore((s) => s.commercialModelFilter);
   const agencyMode = filter === "agency_commission";
   const rates = useAgencyCommissionStore((s) => s.rates);
-  const { setProcessId } = useWorkspaceProcess();
   const mailboxStatus = useTradeStore((s) => s.mailboxBookStatus);
   const mailboxError = useTradeStore((s) => s.mailboxBookError);
   const refreshing = useTradeStore((s) => s.mailboxBookRefreshing);
@@ -198,19 +193,14 @@ export default function CommandCenterHubPage() {
         summary={summaryParts.join(" ")}
         onRefresh={refresh}
         refreshing={refreshing}
-        chips={[
-          { label: plural(pulse.openDeals, "open deal"), href: "/deals" },
-          { label: `${plural(warnings.length, "warning")}`, href: "#cc-priority" },
-          { label: `${ship.aboutToGo} about to sail`, href: "/shipments" },
-          { label: `${ship.inWaters} at sea`, href: "/shipments" },
-        ]}
+        chips={[]}
       />
 
       <div className="cc-tiles">
         <StatTile
           label="Open deals"
           value={pulse.openDeals.toLocaleString()}
-          caption={bookUsd ? `${k(bookUsd)} book` : `${pulse.closedDeals} closed`}
+          caption={`${bookUsd ? `${k(bookUsd)} book · ` : ""}${pulse.atRiskCount} at risk`}
           href="/deals"
         />
         {agencyMode ? (
@@ -264,45 +254,9 @@ export default function CommandCenterHubPage() {
         />
       </div>
 
-      <PulseStrip
-        items={[
-          {
-            label: "Expected from buyers",
-            value: k(cash.expectedRecoveriesUsd),
-            link: "Recoveries",
-            href: "/finance",
-          },
-          {
-            label: "About to sail",
-            value: ship.aboutToGo,
-            link: "Shipments",
-            href: "/shipments",
-          },
-          {
-            label: "Deals at risk",
-            value: pulse.atRiskCount,
-            link: "Deal board",
-            href: "/deals",
-          },
-          {
-            label: "Terms read from email",
-            value: `${insights.coveragePct}%`,
-            link: "Mailbox book",
-            href: "/mailbox",
-          },
-        ]}
-      />
 
+      {/* What needs doing first; the written brief beside it. Figures live once, in the tiles above. */}
       <div className="cc-split">
-        <div className="cc-stack">
-          <MorningBrief dateLabel={dateLabel} rows={briefRows} />
-          <OffMailUpdates />
-          <OverdueAgeChart
-            buckets={insights.overdueAging}
-            total={k(insights.overdueTotalUsd)}
-            money={k}
-          />
-        </div>
         <div>
           <PriorityList
             warnings={warnings}
@@ -312,44 +266,17 @@ export default function CommandCenterHubPage() {
             loading={false}
             error={mailboxStatus === "error" && mailboxError ? friendlyMailboxError(mailboxError) : null}
           />
-          {warnings.length ? (
+          {warnings.length > PRIORITY_LIMIT ? (
             <Link href="/operations" className="cc-inline-link cc-more">
-              See all warnings in Operations
+              See all {warnings.length} warnings in Operations
               <ArrowRight className="h-3 w-3" aria-hidden />
             </Link>
           ) : null}
         </div>
-      </div>
-
-      <div className="cc-processes">
-        <ProcessCard
-          title="Finance"
-          href="/finance"
-          onOpen={() => setProcessId("finance", { navigate: false })}
-          description={
-            agencyMode
-              ? "Commission due after shipment: what's collected, what's overdue, INR or USD."
-              : "Payment checkpoints, cash out to factories and money coming back from buyers."
-          }
-          stats={[
-            { label: "Overdue", value: k(insights.overdueTotalUsd), tone: insights.overdueTotalUsd ? "bad" : undefined },
-            { label: "INR deals", value: insights.inrSettlementCount },
-            agencyMode
-              ? { label: "Not yet due", value: k(insights.agency?.notYetDueUsd || 0), tone: "warn" }
-              : { label: "Recoveries", value: k(cash.expectedRecoveriesUsd), tone: "warn" },
-          ]}
-        />
-        <ProcessCard
-          title="Operations"
-          href="/operations"
-          onOpen={() => setProcessId("ops", { navigate: false })}
-          description="Sourcing work: risks, the work queue, deals by stage and where each shipment is."
-          stats={[
-            { label: "Warnings", value: warnings.length, tone: critical ? "bad" : undefined },
-            { label: "About to sail", value: ship.aboutToGo, tone: "warn" },
-            { label: "At sea", value: ship.inWaters, tone: "info" },
-          ]}
-        />
+        <div className="cc-stack">
+          <MorningBrief dateLabel={dateLabel} rows={briefRows} />
+          <OffMailUpdates />
+        </div>
       </div>
     </div>
   );

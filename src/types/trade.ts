@@ -811,6 +811,17 @@ export interface Deal {
   mailboxPoNumbers?: string[];
   /** agency_commission (SNSPL referee) | trader_principal (Global Praise) */
   commercialModel?: "agency_commission" | "trader_principal";
+  /** Figures / stage a person set by hand on the deal page (src/lib/trade/dealOverride.ts); the agents do not change them. */
+  overridden?: {
+    fields: import("@/lib/trade/dealOverride").OverrideField[];
+    stage: boolean;
+    by: string;
+    at: string;
+    note?: string | null;
+    /** What the agents read before the override (shown next to it). */
+    was: Partial<Record<import("@/lib/trade/dealOverride").OverrideField, string | number | null>>;
+    wasStage?: DealStage;
+  };
   /** True when a person set the book by hand (deal_overrides); rules do not change it. */
   commercialModelPinned?: boolean;
   /** Worker slot that produced the latest extract */

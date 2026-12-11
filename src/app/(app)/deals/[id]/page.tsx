@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ChevronLeft, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronLeft, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/layout/app-shell";
-import { Button, Card, CardHeader } from "@/components/ui/primitives";
+import { Card, CardHeader } from "@/components/ui/primitives";
 import { useTradeStore } from "@/lib/trade/store";
 import type { SourceMessage } from "@/types/trade";
 import { DealAttentionPanel } from "@/components/ops/deal-attention-panel";
@@ -19,9 +19,15 @@ import { DealOverviewCard } from "@/components/ops/deal-overview-card";
 import { DealNextAction } from "@/components/ops/deal-next-action";
 import { DealNotes } from "@/components/ops/deal-notes";
 import { DealPoCheck } from "@/components/ops/deal-po-check";
+import { DealContainerCheck } from "@/components/ops/deal-container-check";
+import { DealOverride } from "@/components/ops/deal-override";
 import { dealCommercialModel } from "@/lib/trade/commercialModel";
 import { BookSwitch } from "@/components/ops/book-switch";
 import { findDealByRef } from "@/lib/trade/dealLink";
+import { collectEarlyWarnings } from "@/lib/trade/earlyWarnings";
+import { checkPo } from "@/lib/trade/poCheck";
+import { cn } from "@/lib/utils";
+import { useHashTab } from "@/lib/useHashTab";
 import { ModelTag, StageProgress } from "@/components/ops/deal-ui";
 import {
   compactUsd,
@@ -44,6 +50,15 @@ function recordReadLabel(iso: string | undefined, now: number): string | null {
   return `Record read ${iso!.slice(0, 10)}`;
 }
 
+const TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "checks", label: "Checks" },
+  { id: "money", label: "Money" },
+  { id: "emails", label: "Emails & files" },
+] as const;
+
+const TAB_IDS = TABS.map((t) => t.id);
+
 export default function DealRoomPage() {
   const params = useParams<{ id: string }>();
   const id = decodeURIComponent(params.id || "");
@@ -58,6 +73,10 @@ export default function DealRoomPage() {
   const [sources, setSources] = useState<SourceMessage[]>(deal?.sources || []);
   const [readLabel, setReadLabel] = useState<string | null>(null);
   const [now, setNow] = useState(0);
+  const [tab, setTab] = useHashTab(TAB_IDS);
+  const [containerOpen, setContainerOpen] = useState(0);
+  const poIssues = useMemo(() => (deal ? checkPo(deal).all.length : 0), [deal]);
+  const warnings = useMemo(() => (deal ? collectEarlyWarnings([deal]).filter((r) => r.dealId === deal.id).length : 0), [deal]);
 
   useEffect(() => setNow(Date.now()), []);
 
@@ -190,17 +209,6 @@ export default function DealRoomPage() {
             <h1 className="deal-hero-title">{dealHeadline(deal)}</h1>
             <p className="deal-hero-summary">{deal.title}</p>
           </div>
-          <div className="deal-hero-actions">
-            <Link href="/outreach">
-              <Button>Outreach</Button>
-            </Link>
-            <Link href="/quotes">
-              <Button variant="secondary">Quotes</Button>
-            </Link>
-            <Link href="/pipeline">
-              <Button variant="secondary">Pipeline</Button>
-            </Link>
-          </div>
         </div>
         <StageProgress stage={deal.stage} size="lg" />
         <dl className="deal-facts">
@@ -213,64 +221,139 @@ export default function DealRoomPage() {
         </dl>
       </header>
 
+      {warnings || poIssues || containerOpen ? (
+        <div className="deal-attention" role="status">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="deal-attention-lead">Needs attention</span>
+          {warnings ? (
+            <a href="#warnings" className="deal-attention-chip">
+              {warnings} early warning{warnings === 1 ? "" : "s"}
+            </a>
+          ) : null}
+          {poIssues ? (
+            <button type="button" className="deal-attention-chip" onClick={() => setTab("checks")}>
+              {poIssues} PO issue{poIssues === 1 ? "" : "s"}
+            </button>
+          ) : null}
+          {containerOpen ? (
+            <button type="button" className="deal-attention-chip" onClick={() => setTab("checks")}>
+              {containerOpen} container / CBM check{containerOpen === 1 ? "" : "s"} to do
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="deal-layout">
         <div className="deal-main">
           <DealNextAction deal={deal} />
-          <DealOverviewCard deal={deal} sources={sources} />
-          <DealPoCheck deal={deal} />
-          <DealPaymentLedger deal={deal} />
-          <DealPaymentsPanel deal={deal} />
 
-          <Card>
-            <CardHeader
-              title="Timeline"
-              description={`${(deal.timeline || []).length} events in this thread`}
-            />
-            <DealTimeline createdAt={deal.createdAt} events={deal.timeline} />
-          </Card>
+          <div className="deal-tabs" role="tablist" aria-label="Deal sections">
+            {TABS.map((t) => {
+              const count = t.id === "checks" ? poIssues + containerOpen : t.id === "emails" ? sources.length : 0;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  id={`deal-tab-${t.id}`}
+                  aria-selected={tab === t.id}
+                  aria-controls={`deal-panel-${t.id}`}
+                  className={cn("deal-tab", tab === t.id && "is-active")}
+                  onClick={() => setTab(t.id)}
+                >
+                  {t.label}
+                  {count ? <span className={cn("deal-tab-count", t.id === "checks" && "is-alert")}>{count}</span> : null}
+                </button>
+              );
+            })}
+          </div>
 
-          <div className="space-y-2">
-            {evidenceLoading ? (
-              <p className="text-xs text-zinc-500">Loading source emails…</p>
+          {/* Every panel stays mounted (hidden when not open) so counts load and forms keep what was typed. */}
+          <div role="tabpanel" id="deal-panel-overview" aria-labelledby="deal-tab-overview" hidden={tab !== "overview"} className="deal-panel">
+            <DealOverviewCard deal={deal} sources={sources} />
+            {(deal.timeline || []).length ? (
+              <Card>
+                <CardHeader title="Timeline" description={`${deal.timeline.length} events in this thread`} />
+                <DealTimeline createdAt={deal.createdAt} events={deal.timeline} />
+              </Card>
             ) : null}
+          </div>
+
+          <div role="tabpanel" id="deal-panel-checks" aria-labelledby="deal-tab-checks" hidden={tab !== "checks"} className="deal-panel">
+            <DealPoCheck deal={deal} />
+            <DealContainerCheck deal={deal} onOpenCount={setContainerOpen} />
+            <DealOverride deal={deal} />
+          </div>
+
+          <div role="tabpanel" id="deal-panel-money" aria-labelledby="deal-tab-money" hidden={tab !== "money"} className="deal-panel">
+            <DealPaymentLedger deal={deal} />
+            <DealPaymentsPanel deal={deal} />
+          </div>
+
+          <div role="tabpanel" id="deal-panel-emails" aria-labelledby="deal-tab-emails" hidden={tab !== "emails"} className="deal-panel">
+            {evidenceLoading ? <p className="text-xs text-zinc-500">Loading source emails…</p> : null}
             {evidenceError ? (
               <p className="text-xs text-amber-700">
                 Couldn&apos;t load the full emails: {evidenceError}. Showing the preview.
               </p>
             ) : null}
             <SourceEmailsPanel sources={sources} title="Source emails" />
-          </div>
 
-          <details className="deal-raw">
-            <summary>Raw agent extract</summary>
-            <p className="deal-raw-note">
-              What the agent returned, for checking a figure.
-              {deal.mailboxSlot ? ` Worker: ${deal.mailboxSlot}.` : ""}
-              {deal.mailboxSourceId ? ` Record: ${deal.mailboxSourceId}.` : ""}
-            </p>
-            {deal.agentResult ? (
-              <pre>{JSON.stringify(deal.agentResult, null, 2)}</pre>
-            ) : (
-              <ul>
-                <li>Artwork: {deal.artwork?.summary || "—"}</li>
-                <li>Samples: {deal.samples?.summary || "—"}</li>
-                <li>
-                  PI/PO:{" "}
-                  {deal.discrepancy?.summary || deal.pi?.summary || deal.po?.summary || "—"}
-                </li>
-                <li>Packaging: {deal.packaging?.summary || deal.upcMatch?.summary || "—"}</li>
-                <li>Production: {deal.production?.summary || "—"}</li>
-                <li>Booking: {deal.booking?.summary || "—"}</li>
-                <li>Payment: {deal.payment?.summary || "—"}</li>
-                <li>Commission: {deal.commission?.summary || "—"}</li>
+            <Card>
+              <CardHeader title="Documents" description={`${deal.documents.length} file${deal.documents.length === 1 ? "" : "s"}`} />
+              <ul className="deal-docs">
+                {deal.documents.length === 0 ? (
+                  <li className="is-missing">No files attached yet.</li>
+                ) : (
+                  deal.documents.map((doc) => (
+                    <li key={doc.id}>
+                      <div className="deal-doc-top">
+                        <OpenableFileLink name={doc.name} samplePath={doc.samplePath} url={doc.url} />
+                        <span className="deal-doc-type">{doc.type.replaceAll("_", " ")}</span>
+                      </div>
+                      {doc.extractedSummary ? <p className="deal-doc-summary">{doc.extractedSummary}</p> : null}
+                    </li>
+                  ))
+                )}
               </ul>
-            )}
-          </details>
+            </Card>
+
+            <details className="deal-raw">
+              <summary>Raw agent extract</summary>
+              <p className="deal-raw-note">
+                What the agent returned, for checking a figure.
+                {deal.mailboxSlot ? ` Worker: ${deal.mailboxSlot}.` : ""}
+                {deal.mailboxSourceId ? ` Record: ${deal.mailboxSourceId}.` : ""}
+              </p>
+              {deal.agentResult ? (
+                <pre>{JSON.stringify(deal.agentResult, null, 2)}</pre>
+              ) : (
+                <ul>
+                  <li>Artwork: {deal.artwork?.summary || "—"}</li>
+                  <li>Samples: {deal.samples?.summary || "—"}</li>
+                  <li>
+                    PI/PO:{" "}
+                    {deal.discrepancy?.summary || deal.pi?.summary || deal.po?.summary || "—"}
+                  </li>
+                  <li>Packaging: {deal.packaging?.summary || deal.upcMatch?.summary || "—"}</li>
+                  <li>Production: {deal.production?.summary || "—"}</li>
+                  <li>Booking: {deal.booking?.summary || "—"}</li>
+                  <li>Payment: {deal.payment?.summary || "—"}</li>
+                  <li>Commission: {deal.commission?.summary || "—"}</li>
+                </ul>
+              )}
+            </details>
+          </div>
         </div>
 
         <aside className="deal-side">
-          <DealAttentionPanel deal={deal} />
+          {warnings ? (
+            <div id="warnings">
+              <DealAttentionPanel deal={deal} />
+            </div>
+          ) : null}
 
+          {deal.parties.length ? (
           <Card>
             <CardHeader title="Parties" />
             <ul className="deal-parties">
@@ -290,30 +373,7 @@ export default function DealRoomPage() {
               )}
             </ul>
           </Card>
-
-          <Card>
-            <CardHeader
-              title="Documents"
-              description={`${deal.documents.length} file${deal.documents.length === 1 ? "" : "s"}`}
-            />
-            <ul className="deal-docs">
-              {deal.documents.length === 0 ? (
-                <li className="is-missing">No files attached yet.</li>
-              ) : (
-                deal.documents.map((doc) => (
-                  <li key={doc.id}>
-                    <div className="deal-doc-top">
-                      <OpenableFileLink name={doc.name} samplePath={doc.samplePath} url={doc.url} />
-                      <span className="deal-doc-type">{doc.type.replaceAll("_", " ")}</span>
-                    </div>
-                    {doc.extractedSummary ? (
-                      <p className="deal-doc-summary">{doc.extractedSummary}</p>
-                    ) : null}
-                  </li>
-                ))
-              )}
-            </ul>
-          </Card>
+          ) : null}
 
           {deal.mailboxSourceId ? <DealNotes dealKey={deal.mailboxSourceId} /> : null}
 

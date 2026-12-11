@@ -531,7 +531,8 @@ kbd {
   color: var(--ink);
 }
 
-.menu-button {
+/* Only below 980px, where the sidebar becomes a drawer (see the max-width: 980px block). */
+.icon-button.menu-button {
   display: none;
 }
 
@@ -766,6 +767,75 @@ button.kpi:focus-visible {
   font-size: 0.875rem;
   font-weight: 700;
   box-shadow: 0 10px 24px -8px rgba(44, 112, 246, 0.55);
+}
+
+/* Copilot launcher: Savvy's face, with a hello bubble on hover. */
+.copilot-launcher {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+}
+.copilot-fab {
+  display: block;
+  border: 0;
+  padding: 0;
+  background: none;
+  border-radius: 50%;
+  cursor: pointer;
+  filter: drop-shadow(0 10px 18px rgba(44, 112, 246, 0.35));
+  transition: transform 220ms var(--ease-out);
+}
+.copilot-fab:hover,
+.copilot-fab:focus-visible { transform: translateY(-2px); }
+.copilot-fab:focus-visible { outline: none; }
+.copilot-fab:focus-visible .worker-avatar-face { box-shadow: 0 0 0 2px var(--bg-raised), var(--ring); }
+.copilot-fab .worker-avatar.lg { display: block; --wa-size: 3.6rem; }
+.copilot-fab .worker-avatar::before {
+  opacity: 0.85;
+  transform: scale(1);
+  animation: wa-spin 6s linear infinite;
+}
+.copilot-hello {
+  position: absolute;
+  right: calc(100% + 0.7rem);
+  bottom: 0.55rem;
+  width: max-content;
+  max-width: min(16rem, calc(100vw - 7rem));
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: 1rem 1rem 0.3rem 1rem;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 28px -12px rgba(26, 51, 60, 0.4);
+  color: var(--sidebar-muted);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(6px) scale(0.96);
+  transform-origin: right bottom;
+  transition: opacity 200ms ease, transform 260ms var(--ease-out);
+}
+.copilot-hello strong { color: var(--ink); font-size: 0.875rem; }
+.copilot-launcher:hover .copilot-hello,
+.copilot-launcher:focus-within .copilot-hello,
+.copilot-launcher.is-greeting .copilot-hello {
+  opacity: 1;
+  transform: none;
+}
+.copilot-launcher:hover .wa-person,
+.copilot-launcher.is-greeting .wa-person { transform: rotate(-4deg) translateY(-1px); }
+.copilot-launcher:hover .wa-eyes,
+.copilot-launcher.is-greeting .wa-eyes { animation: wa-blink 2.6s ease-in-out 120ms infinite; }
+.copilot-launcher:hover .wa-smile,
+.copilot-launcher.is-greeting .wa-smile { opacity: 0; }
+.copilot-launcher:hover .wa-grin,
+.copilot-launcher.is-greeting .wa-grin { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .copilot-fab .worker-avatar::before { animation: none; }
+  .copilot-hello { transition: opacity 120ms ease; transform: none; }
 }
 
 .danger-button {
@@ -1033,7 +1103,7 @@ tbody tr:hover {
   }
 
   .drawer-close,
-  .menu-button {
+  .icon-button.menu-button {
     display: grid;
   }
 

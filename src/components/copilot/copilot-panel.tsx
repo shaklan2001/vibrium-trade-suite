@@ -8,10 +8,15 @@ import { Button, Card, CardHeader, Input } from "@/components/ui/primitives";
 import { MarkdownMessage } from "@/components/copilot/markdown-message";
 import { DealUpdateCard, type DealUpdateCardState } from "@/components/copilot/deal-update-card";
 import { PeopleUpdateCard, type PeopleCardState } from "@/components/copilot/people-update-card";
+import { DealChangeCard, type DealChangeCardState } from "@/components/copilot/deal-change-card";
+import type { DealChangeProposal } from "@/lib/trade/copilot/dealChange";
 import type { PeopleProposal } from "@/lib/trade/people/peopleCommands";
 import type { DealUpdateProposal } from "@/lib/trade/dealUpdate";
 import { onOpenCopilot } from "@/lib/trade/dealUpdateEvents";
-import { ArrowUpRight, MessageSquare, Mic, NotebookPen, Square, Volume2, X } from "lucide-react";
+import { CREW, identityOf } from "@/lib/trade/crew";
+import { useCrewNames } from "@/components/agents/use-crew-names";
+import { WorkerAvatar } from "@/components/agents/worker-avatar";
+import { ArrowUpRight, Mic, NotebookPen, Square, Volume2, X } from "lucide-react";
 import { useTradeStore } from "@/lib/trade/store";
 import type { CopilotDealRef } from "@/lib/trade/copilotGrounding";
 import { toast } from "sonner";
@@ -130,6 +135,9 @@ type ChatMessage = {
   /** A team change ("Kalpana is handling PO …") — confirm card, saved only on confirm. */
   people?: PeopleProposal;
   peopleCard?: PeopleCardState;
+  /** A material change ("change the PO value of PO 9086 to $12,000") — confirm card, saved only on confirm. */
+  change?: DealChangeProposal;
+  changeCard?: DealChangeCardState;
 };
 
 const UPDATE_EXAMPLES = [
@@ -284,7 +292,7 @@ export function CopilotPanel({
       }
       // An update ("received $5K on WhatsApp") comes back as a proposal to confirm, not an answer.
       if ((res.headers.get("Content-Type") || "").includes("application/json")) {
-        const j = (await res.json().catch(() => ({}))) as { type?: string; proposal?: DealUpdateProposal | PeopleProposal };
+        const j = (await res.json().catch(() => ({}))) as { type?: string; proposal?: DealUpdateProposal | PeopleProposal | DealChangeProposal };
         if (j.type === "people_update_proposal" && j.proposal) {
           const people = j.proposal as PeopleProposal;
           const intro =
@@ -299,6 +307,18 @@ export function CopilotPanel({
             return copy;
           });
           return "I've got that ready. Check it on screen and press confirm to save it.";
+        }
+        if (j.type === "deal_change_proposal" && j.proposal) {
+          const change = j.proposal as unknown as DealChangeProposal;
+          if (change.deal) activeDealIdsRef.current = [change.deal.id];
+          const what = change.changes.map((c) => `**${c.label}** to **${c.to}**`).join(", ");
+          const intro = change.deal ? `Got it: ${what} on **${change.deal.code}**. Check it below and confirm to change it.` : `Got it: ${what}. Pick the deal below, then confirm.`;
+          setMessages((m) => {
+            const copy = [...m];
+            copy[copy.length - 1] = { role: "assistant", content: intro, change, changeCard: { status: "draft" } };
+            return copy;
+          });
+          return "I've got that change ready. Check it on screen and press confirm to save it.";
         }
         if (j.type !== "deal_update_proposal" || !j.proposal) throw new Error("Copilot sent an unexpected reply");
         const proposal = j.proposal as DealUpdateProposal;
@@ -569,12 +589,23 @@ export function CopilotPanel({
             className={
               m.role === "user"
                 ? "ml-8 rounded-lg bg-teal-50 px-3 py-2 text-sm text-zinc-800"
-                : m.proposal || m.people
+                : m.proposal || m.people || m.change
                   ? "space-y-2"
                   : "mr-8 rounded-lg bg-zinc-100 px-3 py-2.5"
             }
           >
-            {m.role === "assistant" && m.people ? (
+            {m.role === "assistant" && m.change ? (
+              <>
+                <div className="mr-8 rounded-lg bg-zinc-100 px-3 py-2.5">
+                  <MarkdownMessage content={m.content} />
+                </div>
+                <DealChangeCard
+                  proposal={m.change}
+                  state={m.changeCard || { status: "draft" }}
+                  onState={(changeCard) => setMessages((all) => all.map((x, j) => (j === i ? { ...x, changeCard } : x)))}
+                />
+              </>
+            ) : m.role === "assistant" && m.people ? (
               <>
                 <div className="mr-8 rounded-lg bg-zinc-100 px-3 py-2.5">
                   <MarkdownMessage content={m.content} />
@@ -725,6 +756,7 @@ function useDealOnScreen(): string | undefined {
 export function FloatingCopilot() {
   const [open, setOpen] = useState(false);
   const [prefill, setPrefill] = useState<{ text: string; at: number } | undefined>();
+  const [handedDeal, setHandedDeal] = useState<string | undefined>();
   const dealOnScreen = useDealOnScreen();
 
   // "Log an update" on Command Center / the deal page opens Copilot here.
@@ -733,6 +765,7 @@ export function FloatingCopilot() {
       onOpenCopilot((d) => {
         setOpen(true);
         if (d.prefill != null) setPrefill({ text: d.prefill, at: Date.now() });
+        setHandedDeal(d.dealId);
       }),
     [],
   );
@@ -750,17 +783,57 @@ export function FloatingCopilot() {
               <X className="h-4 w-4" />
             </button>
           </div>
-          <CopilotPanel compact dealId={dealOnScreen} prefill={prefill} />
+          <CopilotPanel compact dealId={dealOnScreen || handedDeal} prefill={prefill} />
         </div>
       ) : (
-        <button
-          onClick={() => setOpen(true)}
-          className="fab"
-        >
-          <MessageSquare className="h-4 w-4" />
-          Copilot
-        </button>
+        <CopilotLauncher onOpen={() => setOpen(true)} />
       )}
+    </div>
+  );
+}
+
+const GREETED_KEY = "vtrade.copilot-greeted.v1";
+
+/** Copilot as a person: her face, and a hello on hover (and once per visit on its own). */
+function CopilotLauncher({ onOpen }: { onOpen: () => void }) {
+  const { names } = useCrewNames();
+  const agent = CREW.find((a) => a.id === "ops_copilot") ?? CREW[0];
+  const me = identityOf(agent, names);
+  const [greeting, setGreeting] = useState(false);
+
+  // Say hello once per browser session, then only on hover or focus.
+  useEffect(() => {
+    let seen = false;
+    try {
+      seen = sessionStorage.getItem(GREETED_KEY) === "1";
+      sessionStorage.setItem(GREETED_KEY, "1");
+    } catch {
+      seen = true;
+    }
+    if (seen) return;
+    const show = window.setTimeout(() => setGreeting(true), 1200);
+    const hide = window.setTimeout(() => setGreeting(false), 7200);
+    return () => {
+      window.clearTimeout(show);
+      window.clearTimeout(hide);
+    };
+  }, []);
+
+  return (
+    <div className={`copilot-launcher${greeting ? " is-greeting" : ""}`}>
+      <div className="copilot-hello" role="status" aria-live="polite">
+        <strong>Hi, I&apos;m {me.firstName} 👋</strong>
+        <span>Your {me.title}. Tell me what you need, I&apos;m here to help.</span>
+      </div>
+      <button
+        type="button"
+        className="copilot-fab"
+        onClick={onOpen}
+        onMouseLeave={() => setGreeting(false)}
+        aria-label={`Chat with ${me.firstName}, your ${me.title}`}
+      >
+        <WorkerAvatar identity={me} size="lg" online />
+      </button>
     </div>
   );
 }

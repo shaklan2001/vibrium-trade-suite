@@ -91,6 +91,9 @@ export function resolveDeals(
   if (named) {
     const r = retrieveForQuery(book, { ...q, terms: [], intent: "deal" }, { bookFilter: ctx.bookFilter });
     if (r.mode === "deal" && r.deals.length === 1) return { deals: r.deals, hint: null };
+    // The person is on one of the deals that carry this PO (split shipments share it): that one.
+    const onScreen = ctx.focusDealId ? r.deals.find((d) => d.id === ctx.focusDealId || d.mailboxSourceId === ctx.focusDealId) : undefined;
+    if (r.mode === "deal" && onScreen) return { deals: [onScreen], hint: null };
     if (r.mode === "deal" && r.deals.length) {
       // Several deals carry that PO (split shipments, re-filed threads): the other words may settle it.
       const narrowed = dealsByWords(book, dealText.replace(/\b[A-Z]{0,2}\d{4,10}[A-Z]{0,2}\b/gi, " "), r.deals);

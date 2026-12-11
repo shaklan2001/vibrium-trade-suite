@@ -159,6 +159,9 @@ async function appendWithFlags(client: ImapFlow, path: string, raw: Buffer, flag
 /* ------------------------------------------------------------------ */
 
 const firstAddress = (a?: AddressObject | AddressObject[]) => (Array.isArray(a) ? a[0] : a)?.value?.[0];
+/** The first address in a To / Cc list that is not `self`. */
+const otherAddress = (a: AddressObject | AddressObject[] | undefined, self: string) =>
+  (Array.isArray(a) ? a : a ? [a] : []).flatMap((x) => x.value || []).find((v) => v.address && v.address.toLowerCase() !== self);
 
 function quote(mail: ParsedMail) {
   const from = firstAddress(mail.from);
@@ -179,8 +182,11 @@ export async function composeReply(
   original: ParsedMail,
   body: string,
 ): Promise<ComposedReply> {
-  const replyTo = firstAddress(original.replyTo) || firstAddress(original.from);
-  if (!replyTo?.address) throw new Error("The original mail has no sender address to reply to");
+  const self = conn.email.toLowerCase();
+  let replyTo = firstAddress(original.replyTo) || firstAddress(original.from);
+  // Our own mail (sent from this mailbox): the reply goes to whoever it was sent to, never back to us.
+  if (replyTo?.address?.toLowerCase() === self) replyTo = otherAddress(original.to, self) || otherAddress(original.cc, self);
+  if (!replyTo?.address) throw new Error("This mail is from your own mailbox and names no one else to reply to");
   const refs = Array.isArray(original.references) ? original.references : original.references ? [original.references] : [];
   const references = [...refs, original.messageId].filter((r): r is string => Boolean(r));
   const subject = `Re: ${cleanSubject(original.subject || "")}`;

@@ -40,6 +40,8 @@ export type LedgerLine = {
   offMail: boolean;
   /** Recorded by matching an uploaded bank advice / statement line to the deal. */
   bankAdvice: boolean;
+  /** A person put this payment on this PO by hand. */
+  manual?: { by: string; at: string; note: string | null; wasPos: string[] } | null;
 };
 
 /** The document an order's balance is measured against. */
@@ -278,6 +280,7 @@ export function buildPaymentLedger(entries: PaymentEntry[], deals: Deal[]): Paym
         mailHref: href,
         offMail,
         bankAdvice: offMail && isBankAdviceEntry(e),
+        manual: e.matchedBy?.po ? { by: e.matchedBy.by, at: e.matchedBy.at, note: e.matchedBy.note, wasPos: e.matchedBy.wasPos } : null,
       });
     });
   }

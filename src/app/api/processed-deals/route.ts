@@ -8,6 +8,7 @@ import {
   buildDealSearchText,
   type ProcessedDealRow,
 } from "@/lib/trade/processedDealMapper";
+import { withOverrides } from "@/lib/trade/dealOverrideStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -71,7 +72,7 @@ export async function GET(request: Request) {
       }
       return NextResponse.json(
         {
-          deals: res.data || [],
+          deals: await withOverrides(res.data || []),
           counts: res.counts || emptyCounts(),
           progress: await readLocalProgress(),
         },
@@ -175,7 +176,7 @@ export async function GET(request: Request) {
         `;
 
     // Strip bulky evidence from list payloads; keep search_text for Deal Board.
-    const deals = asRows<ProcessedDealRow>(rawDeals).map((row) => {
+    const deals = (await withOverrides(asRows<ProcessedDealRow>(rawDeals))).map((row) => {
       const search_text = buildDealSearchText(row);
       const { evidence_json: _drop, ...rest } = row;
       return {
