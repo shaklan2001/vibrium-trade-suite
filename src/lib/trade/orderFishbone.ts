@@ -15,6 +15,7 @@ import { dealCommercialModel } from "@/lib/trade/commercialModel";
 import { agencyCommissionForDeal, DEFAULT_AGENCY_COMMISSION_PCT, type BuyerCommissionRate } from "@/lib/trade/agencyCommission";
 import type { CommercialDocument } from "@/types/trade";
 import type { CommissionEntry } from "@/lib/trade/commissionParse";
+import { stepKeyOf, type StepRecord, type StepRecords } from "@/lib/trade/orderSteps";
 
 const DAY = 86_400_000;
 /** Same window as the inbox (src/lib/mail/viewWindow.ts): one year shown, quiet for 6 months = dead. */
@@ -48,8 +49,11 @@ const B = { order: 0, production: 1, booking: 2, docs: 3, payment: 4 } as const;
 const PRE = -1;
 
 export type BoneState = "done" | "now" | "future";
-/** clip = mail evidences it; inferred = stage passed but no mail shows it; missing = current stage with nothing yet. */
-export type Evidence = "clip" | "inferred" | "missing" | "none";
+/**
+ * clip = mail evidences it; hand = no mail, but someone on the team confirmed it here;
+ * inferred = stage passed but no mail shows it; missing = current stage with nothing yet.
+ */
+export type Evidence = "clip" | "hand" | "inferred" | "missing" | "none";
 
 export interface Bone {
   def: BoneDef;
@@ -62,6 +66,8 @@ export interface Bone {
   sources: SourceMessage[];
   /** Red flags raised on this bone (discrepancy, failed inspection, missing docs, overdue payment). */
   flags: string[];
+  /** Confirmed by hand on the orders page (done on a date, or not needed). */
+  confirmed?: StepRecord;
 }
 
 export interface OrderMargin {
@@ -394,7 +400,14 @@ function agreedRate(rows: CommissionEntry[]): BuyerRate | null {
 
 const SEEDED_RATE_NOTE = `Default ${DEFAULT_AGENCY_COMMISSION_PCT}%`;
 
-export type MarginContext = { docs?: DocIndex; rates?: BuyerCommissionRate[]; commissions?: CommissionIndex; buyerRate?: BuyerRate | null };
+export type MarginContext = {
+  docs?: DocIndex;
+  rates?: BuyerCommissionRate[];
+  commissions?: CommissionIndex;
+  buyerRate?: BuyerRate | null;
+  /** Stages confirmed by hand for this order, by stage key. */
+  steps?: Record<string, StepRecord>;
+};
 
 export function buildOrderFish(deal: Deal, now = Date.now(), ctx?: MarginContext): OrderFish {
   const bySource: SourceMessage[][] = BONES.map(() => []);
@@ -411,7 +424,10 @@ export function buildOrderFish(deal: Deal, now = Date.now(), ctx?: MarginContext
   const paid = deal.payment?.status === "paid";
   // A payment that is overdue means the order has reached the payment stage.
   const overdue = deal.payment?.status === "overdue" || Boolean(deal.paymentSchedule?.checkpoints?.some((c) => c.side === "buyer" && c.status === "overdue"));
-  const current = paid ? BONES.length : Math.max(boneOfStage(deal.stage), lastEvidenced, overdue ? B.payment : 0, 0);
+  const steps = ctx?.steps || {};
+  // A stage confirmed done by hand means the order is past it.
+  const confirmedPast = BONES.reduce((m, b, i) => (steps[b.key] ? i + 1 : m), 0);
+  const current = paid ? BONES.length : Math.max(boneOfStage(deal.stage), lastEvidenced, overdue ? B.payment : 0, confirmedPast, 0);
 
   const starts = BONES.map((b, i) => {
     const cands = bySource[i].map((s) => ts(s.receivedAt)).filter((t): t is number => t !== null);
@@ -420,6 +436,11 @@ export function buildOrderFish(deal: Deal, now = Date.now(), ctx?: MarginContext
         const t = ts(d);
         if (t !== null) cands.push(t);
       }
+    }
+    // A date confirmed by hand stands in when no email dates the stage.
+    if (!cands.length && steps[b.key]?.status === "done") {
+      const t = ts(steps[b.key]!.date);
+      if (t !== null) cands.push(t);
     }
     return cands.length ? Math.min(...cands) : null;
   });
@@ -438,8 +459,9 @@ export function buildOrderFish(deal: Deal, now = Date.now(), ctx?: MarginContext
       if (end !== null) days = Math.max(0, Math.round((end - start) / DAY));
     }
     const n = bySource[i].length;
+    const confirmed = steps[def.key];
     const evidence: Evidence =
-      state === "future" ? "none" : n ? "clip" : state === "done" ? "inferred" : "missing";
+      state === "future" ? "none" : n ? "clip" : confirmed ? "hand" : state === "done" ? "inferred" : "missing";
     const flags: string[] = [];
     if (i === B.order && deal.discrepancy && !deal.discrepancy.aligned && deal.discrepancy.mismatches?.length) {
       const k = deal.discrepancy.mismatches.length;
@@ -468,6 +490,7 @@ export function buildOrderFish(deal: Deal, now = Date.now(), ctx?: MarginContext
       evidence,
       sources: bySource[i],
       flags,
+      confirmed,
     };
   });
 
@@ -870,6 +893,7 @@ export function groupByBuyer(
   now = Date.now(),
   rates: BuyerCommissionRate[] = [],
   commissionEntries: CommissionEntry[] = [],
+  stepRecords: StepRecords = {},
 ): BuyerGroup[] {
   const groups = new Map<string, BuyerGroup>();
   const commissions = buildCommissionIndex(commissionEntries);
@@ -894,7 +918,11 @@ export function groupByBuyer(
       g = { key, name: (key !== NO_BUYER && buyers.nameOf.get(key)) || "Buyer not in the mail yet", orders: [], value: 0, exceptions: 0, nextShip: null };
       groups.set(key, g);
     }
-    const fish = buildOrderFish(deal, now, { ...ctx, buyerRate: key === NO_BUYER ? null : buyerRates.get(key) || null });
+    const fish = buildOrderFish(deal, now, {
+      ...ctx,
+      buyerRate: key === NO_BUYER ? null : buyerRates.get(key) || null,
+      steps: stepRecords[stepKeyOf(deal)],
+    });
     const note = buyers.noteOf.get(deal.id);
     if (note) fish.buyerNote = note;
     g.orders.push(fish);
