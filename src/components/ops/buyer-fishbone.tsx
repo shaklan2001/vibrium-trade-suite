@@ -1,22 +1,42 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleDashed,
   CirclePlus,
   Paperclip,
   Search,
+  ScrollText,
   Sparkles,
+  UserCheck,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Input } from "@/components/ui/primitives";
 import { PaginationBar } from "@/components/ui/pagination";
 import { compactUsd } from "@/lib/trade/dealDisplay";
 import { shortDealHref } from "@/lib/trade/dealLink";
-import { openCopilot } from "@/lib/trade/dealUpdateEvents";
+import { openCopilot, rememberAuthor, storedAuthor } from "@/lib/trade/dealUpdateEvents";
+import { ownerByDeal, usePeopleMap } from "@/components/ops/people-map";
+import {
+  STAGE_DEPT,
+  STAGE_IO,
+  STEP_POLICIES,
+  policyByCode,
+  rulesFor,
+  stepKeyOf,
+  stepOwner,
+  type RuleState,
+  type StepOwner,
+  type StepRule,
+  type StepStatus,
+  type TeamPerson,
+} from "@/lib/trade/orderSteps";
+import { saveOrderStep, useOrderSteps, useTeamMail } from "@/lib/trade/useOrderSteps";
 import type { CommissionEntry } from "@/lib/trade/commissionParse";
 import { useCommissionBook } from "@/lib/trade/useCommissionBook";
 import { useAgencyCommissionStore } from "@/lib/trade/agencyCommissionStore";
@@ -54,12 +74,21 @@ export function BuyerFishbone({ deals }: { deals: Deal[] }) {
   const [now] = useState(() => Date.now());
   const rates = useAgencyCommissionStore((st) => st.rates);
   const commissionRows = useCommissionBook();
-  const all = useMemo(() => groupByBuyer(deals, now, rates, commissionRows), [deals, now, rates, commissionRows]);
+  const stepRecords = useOrderSteps();
+  const all = useMemo(() => groupByBuyer(deals, now, rates, commissionRows, stepRecords), [deals, now, rates, commissionRows, stepRecords]);
   const [query, setQuery] = useState("");
   const [onlyAttention, setOnlyAttention] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [openPo, setOpenPo] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [showPolicies, setShowPolicies] = useState(false);
+  const [breaching, setBreaching] = useState<string | null>(null);
+  // Each order's rule checks, once: the policy table counts them, the filter uses the breaches.
+  const checks = useMemo(() => {
+    const out = new Map<string, StepRule[]>();
+    for (const g of all) for (const o of g.orders) out.set(o.deal.id, o.bones.flatMap((b) => rulesFor(o, b)));
+    return out;
+  }, [all]);
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -69,18 +98,19 @@ export function BuyerFishbone({ deals }: { deals: Deal[] }) {
         const orders = g.orders.filter(
           (o) =>
             (!onlyAttention || o.exceptions.length > 0) &&
+            (!breaching || Boolean(checks.get(o.deal.id)?.some((r) => r.policy.code === breaching && r.check.state === "breached"))) &&
             (buyerHit || [o.po, o.pi, o.supplier, o.deal.code].some((x) => x && x.toLowerCase().includes(q))),
         );
         return { ...g, orders };
       })
       .filter((g) => g.orders.length > 0);
-  }, [all, query, onlyAttention]);
+  }, [all, query, onlyAttention, breaching, checks]);
 
   const pages = Math.max(1, Math.ceil(groups.length / PAGE_SIZE));
   const safePage = Math.min(page, pages);
   const shown = groups.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const searching = query.trim().length > 0;
-  const isExpanded = (g: BuyerGroup) => searching || expanded.has(g.key);
+  const isExpanded = (g: BuyerGroup) => searching || Boolean(breaching) || expanded.has(g.key);
 
   const toggleGroup = (key: string) =>
     setExpanded((s) => {
@@ -127,6 +157,9 @@ export function BuyerFishbone({ deals }: { deals: Deal[] }) {
           />
           Needs attention only
         </label>
+        <button type="button" className="fb-pol-btn" aria-expanded={showPolicies} onClick={() => setShowPolicies((x) => !x)}>
+          <ScrollText aria-hidden /> Policies
+        </button>
         <p className="fb-count">
           {groups.length.toLocaleString()} buyers · {orderCount.toLocaleString()} orders
           {attention ? (
@@ -138,9 +171,27 @@ export function BuyerFishbone({ deals }: { deals: Deal[] }) {
         </p>
       </div>
 
+      <Collapse open={showPolicies}>
+        <PolicyTable
+          checks={checks}
+          picked={breaching}
+          onPick={(code) => {
+            setBreaching((x) => (x === code ? null : code));
+            setPage(1);
+          }}
+        />
+      </Collapse>
+      {breaching ? (
+        <p className="fb-filter-note">
+          Orders that breached <code>{breaching}</code> {policyByCode(breaching)?.rule.toLowerCase()}.{" "}
+          <button type="button" className="fb-ask-link" onClick={() => setBreaching(null)}>
+            Show all orders
+          </button>
+        </p>
+      ) : null}
       {groups.length === 0 ? (
         <div className="cc-empty">
-          <p>{searching || onlyAttention ? "No orders match these filters." : "No live orders in the last year."}</p>
+          <p>{searching || onlyAttention || breaching ? "No orders match these filters." : "No live orders in the last year."}</p>
         </div>
       ) : (
         <div className="fb-grid" aria-label="Orders by buyer">
@@ -378,15 +429,101 @@ function PoDetail({ o }: { o: OrderFish }) {
   );
 }
 
-/* ---------- Timeline: the fishbone ---------- */
+/* ---------- Policies: every rule and how often it is kept, across the orders shown ---------- */
+
+function PolicyTable({ checks, picked, onPick }: { checks: Map<string, StepRule[]>; picked: string | null; onPick: (code: string) => void }) {
+  const rows = useMemo(() => {
+    const count = new Map(STEP_POLICIES.map((p) => [p.code, { followed: 0, breached: 0, unchecked: 0 }]));
+    for (const list of checks.values()) {
+      for (const r of list) {
+        const c = count.get(r.policy.code);
+        if (c && r.check.state !== "not_due") c[r.check.state] += 1;
+      }
+    }
+    return STEP_POLICIES.map((p) => ({ p, ...count.get(p.code)! }));
+  }, [checks]);
+  return (
+    <div className="fb-pol">
+      <p className="fb-pol-lead">Every stage of every order is checked against these rules. Adherence counts only the checks the mail lets us make.</p>
+      <div className="fb-pol-table" role="table" aria-label="Policies">
+        <div className="fb-pol-row fb-pol-head" role="row">
+          <span role="columnheader">Code</span>
+          <span role="columnheader">Rule</span>
+          <span role="columnheader">Stage</span>
+          <span role="columnheader">Owner</span>
+          <span role="columnheader" className="n">Followed</span>
+          <span role="columnheader" className="n">Breached</span>
+          <span role="columnheader" className="n">Can&apos;t check</span>
+          <span role="columnheader" className="n">Adherence</span>
+        </div>
+        {rows.map(({ p, followed, breached, unchecked }) => {
+          const checked = followed + breached;
+          return (
+            <div className={`fb-pol-row${picked === p.code ? " is-picked" : ""}`} role="row" key={p.code}>
+              <code role="cell">{p.code}</code>
+              <span role="cell">{p.rule}</span>
+              <span role="cell">{BONES.find((b) => b.key === p.stage)?.label}</span>
+              <span role="cell">{p.owner}</span>
+              <span role="cell" className="n">{followed}</span>
+              <span role="cell" className="n">
+                {breached ? (
+                  <button type="button" className="fb-ask-link fb-red" onClick={() => onPick(p.code)} title="Show these orders">
+                    {breached}
+                  </button>
+                ) : (
+                  0
+                )}
+              </span>
+              <span role="cell" className="n fb-na">{unchecked}</span>
+              <span role="cell" className="n">{checked ? `${Math.round((followed / checked) * 100)}%` : "—"}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Timeline: the fishbone, then one stage record per step ---------- */
+
+type Team = { people: TeamPerson[]; ownerOf: Map<string, string> };
+
+function useTeam(): Team {
+  const { data } = usePeopleMap();
+  return useMemo(
+    () => ({
+      people: (data?.people || []).map((p) => ({ id: p.id, name: p.name, emails: p.emails, kind: p.kind, isActive: p.isActive })),
+      ownerOf: ownerByDeal(data),
+    }),
+    [data],
+  );
+}
+
+/** Where a step's PO link goes: the email that carried the PO, else the order page. */
+function poHref(o: OrderFish): string {
+  const poMail = (o.deal.sources || []).find((s) => (s.kind === "po" || s.kind === "pi") && s.mailHref);
+  return poMail?.mailHref || shortDealHref(o.deal);
+}
 
 function Timeline({ o }: { o: OrderFish }) {
   const [openBone, setOpenBone] = useState<number | null>(null);
-  // Keep showing the last stage while its panel animates closed.
-  const last = useRef(0);
-  if (openBone !== null) last.current = openBone;
+  const team = useTeam();
+  const mail = useTeamMail(stepKeyOf(o.deal));
+  const owners = useMemo(() => {
+    const key = stepKeyOf(o.deal);
+    return o.bones.map((b) => {
+      // The stage runs from its start to the next stage's start (the last one, to now).
+      const from = b.start ? Date.parse(b.start) : NaN;
+      const nextStart = o.bones.slice(b.index + 1).find((x) => x.start && Date.parse(x.start) >= from)?.start;
+      const to = nextStart ? Date.parse(nextStart) : Date.now() + 86_400_000;
+      const history = Number.isFinite(from) && b.state !== "future" ? { mail, from: from - 86_400_000, to } : undefined;
+      return stepOwner(b, team.people, team.ownerOf.get(key) || null, history);
+    });
+  }, [o, team, mail]);
+  const rules = useMemo(() => o.bones.map((b) => rulesFor(o, b)), [o]);
   const late = o.lateDays > 0;
   const closed = o.current >= BONES.length;
+  const toggle = (i: number) => setOpenBone((x) => (x === i ? null : i));
   return (
     <div>
       <Legend />
@@ -399,7 +536,7 @@ function Timeline({ o }: { o: OrderFish }) {
           <div className="fb-body">
             <div className="fb-spine" aria-hidden />
             {o.bones.map((b) => (
-              <BoneView key={b.def.key} b={b} open={openBone === b.index} onClick={() => setOpenBone((x) => (x === b.index ? null : b.index))} />
+              <BoneView key={b.def.key} b={b} owner={owners[b.index]} rules={rules[b.index]} open={openBone === b.index} onClick={() => toggle(b.index)} />
             ))}
           </div>
           <div className={`fb-head${late ? " is-late" : ""}${closed ? " is-closed" : ""}${!closed && !o.shipDate ? " is-unset" : ""}`}>
@@ -409,11 +546,19 @@ function Timeline({ o }: { o: OrderFish }) {
           </div>
         </div>
       </div>
-      <Collapse open={openBone !== null}>
-        <div className="fb-panel">
-          <BonePanel o={o} b={o.bones[last.current]} />
+
+      <div className="fb-recs" role="table" aria-label={`Stage records for ${o.label}`}>
+        <div className="fb-rec fb-rec-head" role="row">
+          <span role="columnheader">Step</span>
+          <span role="columnheader">Handled by</span>
+          <span role="columnheader">In and out</span>
+          <span role="columnheader">Policy</span>
+          <span role="columnheader">Evidence</span>
         </div>
-      </Collapse>
+        {o.bones.map((b) => (
+          <StageRecord key={b.def.key} o={o} b={b} owner={owners[b.index]} rules={rules[b.index]} open={openBone === b.index} onToggle={() => toggle(b.index)} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -421,15 +566,18 @@ function Timeline({ o }: { o: OrderFish }) {
 function Legend() {
   return (
     <ul className="fb-legend" aria-label="Key">
-      <li className="fb-hint">Click a stage to see its emails</li>
+      <li className="fb-hint">Click a stage for its emails</li>
       <li>
         <Paperclip aria-hidden /> Emails found
+      </li>
+      <li>
+        <UserCheck aria-hidden /> Confirmed by hand
       </li>
       <li>
         <CircleDashed aria-hidden /> Inferred: passed, no email shows it
       </li>
       <li className="fb-red">
-        <CirclePlus aria-hidden /> Missing for the current stage
+        <CirclePlus aria-hidden /> Missing: add it
       </li>
       <li>
         <b className="fb-red">12 d</b>&nbsp;vs 10: over standard days
@@ -438,11 +586,15 @@ function Legend() {
   );
 }
 
-function BoneView({ b, open, onClick }: { b: Bone; open: boolean; onClick: () => void }) {
+const firstName = (n: string) => n.split(/\s+/)[0] || n;
+
+function BoneView({ b, owner, rules, open, onClick }: { b: Bone; owner: StepOwner | null; rules: StepRule[]; open: boolean; onClick: () => void }) {
   const top = b.index % 2 === 0;
   const col = b.index + 1;
-  const bad = b.flags.length > 0 || b.evidence === "missing" || (b.state === "now" && b.over);
+  const breached = rules.filter((r) => r.check.state === "breached");
+  const bad = b.flags.length > 0 || breached.length > 0 || b.evidence === "missing" || (b.state === "now" && b.over);
   const cls = `is-${b.state}${bad ? " is-bad" : ""}${top ? " is-top" : " is-bottom"}`;
+  const flag = b.flags[0] || (breached[0] ? `Breached ${breached[0].policy.code}` : null);
   return (
     <>
       <button
@@ -452,7 +604,7 @@ function BoneView({ b, open, onClick }: { b: Bone; open: boolean; onClick: () =>
         onClick={onClick}
         aria-expanded={open}
         data-open={open || undefined}
-        title={open ? "Hide this stage" : "Open this stage: dates and emails"}
+        title={open ? "Hide this stage's emails" : "Show this stage's emails"}
       >
         <span className="fb-card-t">
           <span className="fb-card-name">{b.def.label}</span>
@@ -474,7 +626,8 @@ function BoneView({ b, open, onClick }: { b: Bone; open: boolean; onClick: () =>
             </>
           )}
         </span>
-        {b.flags.length ? <span className="fb-red fb-flag">{b.flags[0]}</span> : null}
+        {b.state !== "future" ? <span className="fb-card-o">{owner ? firstName(owner.name) : "No owner"}</span> : null}
+        {flag ? <span className="fb-red fb-flag">{flag}</span> : null}
       </button>
       <svg className={`fb-rib ${cls}`} style={{ gridColumn: col, gridRow: top ? 2 : 4 }} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
         {top ? <line x1="22" y1="0" x2="50" y2="100" /> : <line x1="50" y1="0" x2="22" y2="100" />}
@@ -493,6 +646,13 @@ function EvidenceMark({ b }: { b: Bone }) {
         <span className="sr-only"> emails</span>
       </span>
     );
+  if (b.evidence === "hand")
+    return (
+      <span className="fb-ev" title={`Confirmed by ${b.confirmed?.by}`}>
+        <UserCheck aria-hidden />
+        <span className="sr-only">Confirmed by hand</span>
+      </span>
+    );
   if (b.evidence === "inferred")
     return (
       <span className="fb-ev is-inferred" title="Inferred: no direct evidence">
@@ -508,6 +668,196 @@ function EvidenceMark({ b }: { b: Bone }) {
       </span>
     );
   return null;
+}
+
+const RULE_LABEL: Record<RuleState, string> = { followed: "Followed", breached: "Breached", unchecked: "Can't check", not_due: "Not due" };
+
+function StageRecord({
+  o,
+  b,
+  owner,
+  rules,
+  open,
+  onToggle,
+}: {
+  o: OrderFish;
+  b: Bone;
+  owner: StepOwner | null;
+  rules: StepRule[];
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const io = STAGE_IO[b.def.key];
+  const sorted = [...b.sources].sort((a, z) => (a.receivedAt || "").localeCompare(z.receivedAt || ""));
+  const first = sorted[0];
+  const last = sorted.length > 1 ? sorted[sorted.length - 1] : null;
+  const ended = b.state === "done" && b.start && b.days !== null ? new Date(Date.parse(b.start) + b.days * 86_400_000).toISOString() : null;
+  const bad = b.evidence === "missing" || rules.some((r) => r.check.state === "breached") || b.flags.length > 0;
+  return (
+    <div className={`fb-rec-wrap is-${b.state}${bad ? " is-bad" : ""}`}>
+      <div className="fb-rec" role="row">
+        <span role="cell" className="fb-rec-step">
+          <Link className="fb-rec-name" href={poHref(o)} title={`Open ${o.label}`}>
+            {b.def.label}
+            <ArrowUpRight aria-hidden />
+          </Link>
+          <span className="fb-rec-sub">
+            {STAGE_DEPT[b.def.key]} · {o.label}
+          </span>
+          <span className="fb-rec-time">
+            {b.state === "future" ? (
+              <span className="fb-na">Plan {b.def.sla} d</span>
+            ) : (
+              <>
+                {b.start ? fd(b.start) : "Start not known"}
+                {ended ? ` – ${fd(ended)}` : b.state === "now" ? " – now" : ""}
+                {" · "}
+                {b.days !== null ? (
+                  <>
+                    <b className={b.over ? "fb-red" : ""}>{b.days} d</b> of {b.def.sla}
+                  </>
+                ) : (
+                  `standard ${b.def.sla} d`
+                )}
+              </>
+            )}
+          </span>
+        </span>
+
+        <span role="cell">
+          {b.state === "future" ? (
+            <span className="fb-na">{STAGE_DEPT[b.def.key]}</span>
+          ) : owner ? (
+            <>
+              <b>{owner.name}</b>
+              <span className="fb-rec-sub">{owner.from === "mail" ? `${owner.desk ? "Shared desk, " : ""}${owner.sent ? "replied on this step" : "written to on this step"}` : "Order owner, no team mail on this step"}</span>
+            </>
+          ) : (
+            <>
+              <span className="fb-red">No one assigned</span>
+              <AskCopilot o={o} text={`On ${o.label}, ${b.def.label.toLowerCase()} is handled by `}>Assign with Copilot</AskCopilot>
+            </>
+          )}
+        </span>
+
+        <span role="cell" className="fb-rec-io">
+          <span>
+            <i>In</i> {first ? first.subject || first.label : <span className="fb-na">{io.input}</span>}
+          </span>
+          <span>
+            <i>Out</i> {last ? last.subject || last.label : b.confirmed ? <span>{b.confirmed.note || (b.confirmed.status === "done" ? "Confirmed done" : "Not needed")}</span> : <span className="fb-na">{io.output}</span>}
+          </span>
+        </span>
+
+        <span role="cell">
+          <ul className="fb-rules">
+            {rules.map((r) => (
+              <li key={r.policy.code} className={`is-${r.check.state}`}>
+                <span className="fb-rule-t">
+                  <code>{r.policy.code}</code> {r.policy.rule}
+                </span>
+                <span className="fb-rule-s">
+                  <b>{RULE_LABEL[r.check.state]}</b> · {r.check.why}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </span>
+
+        <span role="cell" className="fb-rec-ev">
+          <StepEvidence o={o} b={b} open={open} onToggle={onToggle} />
+        </span>
+      </div>
+      <Collapse open={open}>
+        <div className="fb-rec-more">
+          <BonePanel o={o} b={b} />
+        </div>
+      </Collapse>
+    </div>
+  );
+}
+
+/** The step's evidence, and for a step the mail does not show: confirm it in one click or ask Copilot. */
+function StepEvidence({ o, b, open, onToggle }: { o: OrderFish; b: Bone; open: boolean; onToggle: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [askName, setAskName] = useState<StepStatus | null>(null);
+  const [name, setName] = useState("");
+  if (b.state === "future") return <span className="fb-na">Not due yet</span>;
+
+  const save = async (status: StepStatus | null, by: string) => {
+    setBusy(true);
+    try {
+      // A passed stage ended when the next one started; the current one is done today.
+      const next = o.bones.slice(b.index + 1).find((x) => x.start)?.start;
+      const date = (b.state === "done" && next ? next : new Date().toISOString()).slice(0, 10);
+      await saveOrderStep({ deal: stepKeyOf(o.deal), stage: b.def.key, status, date, by });
+      rememberAuthor(by);
+      setAskName(null);
+      toast.success(status ? `${b.def.label} on ${o.label}: ${status === "done" ? "marked done" : "marked not needed"}` : "Confirmation taken back");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not save");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const confirm = (status: StepStatus) => {
+    const by = storedAuthor();
+    if (by) void save(status, by);
+    else setAskName(status);
+  };
+
+  const emails = b.sources.length ? (
+    <button type="button" className="fb-ask-link" onClick={onToggle} aria-expanded={open}>
+      {b.sources.length} {b.sources.length === 1 ? "email" : "emails"}
+    </button>
+  ) : null;
+
+  if (b.confirmed && !b.sources.length) {
+    return (
+      <>
+        <span>
+          <UserCheck className="fb-ico" aria-hidden /> {b.confirmed.status === "done" ? `Done ${fd(b.confirmed.date)}` : "Not needed"}
+        </span>
+        <span className="fb-rec-sub">
+          Confirmed by {b.confirmed.by} ·{" "}
+          <button type="button" className="fb-ask-link" disabled={busy} onClick={() => void save(null, storedAuthor() || b.confirmed!.by)}>
+            Undo
+          </button>
+        </span>
+      </>
+    );
+  }
+  if (emails) return emails;
+
+  return (
+    <>
+      <span className={b.evidence === "missing" ? "fb-red" : "fb-na"}>{b.evidence === "missing" ? "Missing: no email yet" : "Inferred: no email"}</span>
+      {askName ? (
+        <form
+          className="fb-who"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim()) void save(askName, name.trim());
+          }}
+        >
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" aria-label="Your name" maxLength={80} autoFocus />
+          <button type="submit" className="fb-step-btn" disabled={busy || !name.trim()}>
+            Save
+          </button>
+        </form>
+      ) : (
+        <span className="fb-step-acts">
+          <button type="button" className="fb-step-btn" disabled={busy} onClick={() => confirm("done")}>
+            <Check aria-hidden /> Mark done
+          </button>
+          <button type="button" className="fb-ask-link" disabled={busy} onClick={() => confirm("not_needed")}>
+            Not needed
+          </button>
+          <AskCopilot o={o} text={`On ${o.label}, ${b.def.label.toLowerCase()}: `}>Ask Copilot</AskCopilot>
+        </span>
+      )}
+    </>
+  );
 }
 
 function SourceList({ list, fallbackHref }: { list: Deal["sources"]; fallbackHref: string }) {
@@ -543,13 +893,6 @@ function BonePanel({ o, b }: { o: OrderFish; b: Bone }) {
   const href = shortDealHref(o.deal);
   return (
     <div>
-      <h3>
-        {b.def.label}
-        <span className="fb-panel-sub">
-          {b.state === "done" ? "Done" : b.state === "now" ? "Current stage" : "Not due yet"}
-          {b.days !== null ? ` · ${b.days} d against a standard of ${b.def.sla} d` : ""}
-        </span>
-      </h3>
       {b.flags.length ? (
         <ul className="fb-flags">
           {b.flags.map((f) => (
@@ -557,20 +900,7 @@ function BonePanel({ o, b }: { o: OrderFish; b: Bone }) {
           ))}
         </ul>
       ) : null}
-      {b.sources.length ? (
-        <SourceList list={b.sources} fallbackHref={href} />
-      ) : b.evidence === "inferred" ? (
-        <p className="fb-note">
-          No email shows this stage. It is inferred because the order has moved past it.{" "}
-          <AskCopilot o={o} text={`On ${o.label}, ${b.def.label.toLowerCase()}: `}>Tell Copilot what happened</AskCopilot>
-        </p>
-      ) : b.evidence === "missing" ? (
-        <p className="fb-note fb-red">
-          Nothing in the mail yet for this stage. <AskCopilot o={o} text={`On ${o.label}, ${b.def.label.toLowerCase()}: `}>Tell Copilot what happened</AskCopilot>
-        </p>
-      ) : (
-        <p className="fb-note">This stage has not started.</p>
-      )}
+      {b.sources.length ? <SourceList list={b.sources} fallbackHref={href} /> : <p className="fb-note">No emails on this step.</p>}
       {b.index === 0 && o.preOrder.length ? (
         <>
           <h4 className="fb-h4">Before the order: enquiry, quote, sample, artwork</h4>

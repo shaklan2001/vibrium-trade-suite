@@ -14,7 +14,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { attachmentBucket } from "@/lib/mail/parse";
 import { getMailStore, mailStoreConfigured } from "@/lib/mail/store";
 import { getCopilotBook } from "@/lib/trade/copilot/book";
-import { computePeopleIndex, emailsIn, namesIn, type OwnerPins, type PeopleIndex, type PeopleMessage, type PersonaEdit } from "./people";
+import { computePeopleIndex, emailsIn, isTeamEmail, namesIn, type OwnerPins, type PeopleIndex, type PeopleMessage, type PersonaEdit } from "./people";
 
 const REGION = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "ap-south-1";
 const PREFIX = (process.env.AWS_S3_PREFIX || "trade/pst-ingest").replace(/^\/+|\/+$/g, "");
@@ -117,6 +117,25 @@ export async function rebuildPeopleMessages(opts: { full?: boolean } = {}): Prom
   } finally {
     building = null;
   }
+}
+
+/**
+ * Who on the team sent or was sent each deal's mail, by deal key: [date, sender, To] per message,
+ * only messages with a team address as sender or in To (Cc is left out). The orders page uses it to
+ * say who handled each stage. Empty until the history file has been read once.
+ */
+export async function teamMailByDeal(): Promise<Record<string, [string, string, string[]][]>> {
+  const [file, live] = await Promise.all([readFile(), liveMessages().catch(() => [] as PeopleMessage[])]);
+  const out: Record<string, [string, string, string[]][]> = {};
+  const seen = new Set<string>();
+  for (const m of [...(file?.messages || []), ...live]) {
+    if (!m.from || seen.has(m.id)) continue;
+    seen.add(m.id);
+    const to = m.to.filter(isTeamEmail);
+    if (!isTeamEmail(m.from) && !to.length) continue;
+    (out[m.dealKey] ||= []).push([m.at, m.from, to]);
+  }
+  return out;
 }
 
 /** Newest synced mail from every connected mailbox (the history file is hours old). */
