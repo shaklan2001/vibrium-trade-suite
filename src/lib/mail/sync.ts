@@ -238,17 +238,17 @@ export async function syncConnection(
 
         if (isNoiseMessage(mail, ctx)) {
           // Not a deal, but still mail: keep the text so the shared inbox shows it.
-          // Bank statements keep their attachment: payment reconciliation reads them.
-          const keepFiles = isBankStatementMail(mail.from_email, mail.subject);
+          // Every file is uploaded to cloud storage so it opens in the inbox (KYC, tickets, policies…).
+          // Only bank statements are also read now: payment reconciliation needs them; the rest are read when opened.
+          const readNow = isBankStatementMail(mail.from_email, mail.subject);
           const files: StoredAttachment[] = [];
           for (const a of mail.attachments) {
-            if (!keepFiles) {
-              files.push({ ...a.meta, skipped: "not_trade" });
-              continue;
-            }
-            const stored = await storeAttachment(a.meta, a.content).catch(() => ({ ...a.meta, skipped: "upload_failed" }));
+            const stored = await storeAttachment(a.meta, a.content).catch((err) => {
+              console.warn("[mail/sync] upload failed", a.meta.name, err instanceof Error ? err.message : err);
+              return { ...a.meta, skipped: "upload_failed" };
+            });
             files.push(stored);
-            await ensureDocText(stored, a.content).catch(() => null);
+            if (readNow) await ensureDocText(stored, a.content).catch(() => null);
           }
           pending.push(
             messageRow(conn, ref.id, {

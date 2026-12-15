@@ -33,8 +33,21 @@ export type InboxMessage = {
   /** Newest text only — quoted history stripped. */
   body: string;
   attachments: string[];
+  /** Same files with what the viewer needs: is it in cloud storage, and its content id. */
+  files: InboxFile[];
   /** Sent by our side (SNSPL / the connected mailbox). */
   internal: boolean;
+};
+
+export type InboxFile = {
+  name: string;
+  /** Content id (sha256): opens the file and its text. */
+  sha256: string;
+  size: number;
+  /** In cloud storage (S3) and openable. */
+  stored: boolean;
+  /** Why it is not stored, in plain words. */
+  reason?: string;
 };
 
 export type InboxFact = { label: string; value: string };
