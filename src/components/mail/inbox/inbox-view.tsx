@@ -10,7 +10,6 @@ import {
   Copy,
   Inbox,
   CornerUpLeft,
-  Paperclip,
   RefreshCw,
   Send,
   Sparkles,
@@ -25,6 +24,7 @@ import {
   type ReplyDraft,
 } from "@/lib/mail/inboxTypes";
 import { useMailReplyName } from "@/components/agents/mail-reply-mark";
+import { AttachmentChips } from "./attachment-viewer";
 import { NextActionLine } from "./next-action-line";
 import { QuotePanel } from "./quote-panel";
 import { avatarFor, displayName, fullTime, listTime, OUTCOME_STYLE, snippet } from "./format";
@@ -191,15 +191,7 @@ function OpenMessage({ m }: { m: InboxMessage }) {
           <time className="shrink-0 text-xs text-zinc-500">{fullTime(m.date)}</time>
         </div>
         <div className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-800">{m.body}</div>
-        {m.attachments.length ? (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {m.attachments.map((a) => (
-              <span key={a} className="inline-flex items-center gap-1 rounded-md bg-zinc-50 px-2 py-1 text-xs text-zinc-600 ring-1 ring-zinc-200">
-                <Paperclip className="h-3 w-3" /> {a}
-              </span>
-            ))}
-          </div>
-        ) : null}
+        <AttachmentChips files={m.files} />
       </div>
     </article>
   );
