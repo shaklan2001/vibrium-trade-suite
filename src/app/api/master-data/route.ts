@@ -25,12 +25,12 @@ export async function GET(req: NextRequest) {
       const partyId = req.nextUrl.searchParams.get("partyId")?.trim() || "";
       if (skuId && partyId) return jsonError("Pass skuId or partyId, not both.", 400);
       if (skuId) {
-        const detail = masterDataSkuDetail(skuId);
+        const detail = await masterDataSkuDetail(skuId);
         if ("error" in detail) return jsonError(String(detail.error), detail.error === "SKU not found." ? 404 : 400);
         return NextResponse.json(detail, { headers: NO_STORE });
       }
       if (partyId) {
-        const detail = masterDataPartyDetail(partyId);
+        const detail = await masterDataPartyDetail(partyId);
         if ("error" in detail) return jsonError(String(detail.error), detail.error === "Party not found." ? 404 : 400);
         return NextResponse.json(detail, { headers: NO_STORE });
       }
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
     }
     const parsed = parseMasterDataQuery(req.nextUrl.searchParams);
     if ("error" in parsed) return jsonError(parsed.error, 400);
-    return NextResponse.json(queryMasterData(parsed), { headers: NO_STORE });
+    return NextResponse.json(await queryMasterData(parsed), { headers: NO_STORE });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Master data could not be read.";
     const missing = message.includes("workbook is missing");

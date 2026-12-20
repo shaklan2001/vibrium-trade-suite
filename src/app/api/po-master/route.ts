@@ -16,13 +16,13 @@ export async function GET(req: NextRequest) {
   const wantsDetail = req.nextUrl.searchParams.get("detail") === "1";
   try {
     if (wantsDetail) {
-      const detail = poMasterDetail(poId);
+      const detail = await poMasterDetail(poId);
       if ("error" in detail) return jsonError(detail.error, detail.error === "PO not found." ? 404 : 400);
       return NextResponse.json(detail, { headers: NO_STORE });
     }
     const parsed = parsePoMasterQuery(req.nextUrl.searchParams);
     if ("error" in parsed) return jsonError(parsed.error, 400);
-    return NextResponse.json(queryPoMaster(parsed), { headers: NO_STORE });
+    return NextResponse.json(await queryPoMaster(parsed), { headers: NO_STORE });
   } catch (err) {
     const message = err instanceof Error ? err.message : "PO master could not be read.";
     const missing = message.includes("workbook is missing");
