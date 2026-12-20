@@ -1,7 +1,9 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  BookMarked,
   Boxes,
   Building2,
+  ClipboardList,
   Contact,
   Factory,
   FileText,
@@ -64,6 +66,8 @@ const OPS_NAV: NavItem[] = [
   { href: "/shipments", label: "Shipment map", icon: Ship },
   { href: "/deals", label: "Deal Board", icon: LayoutDashboard },
   { href: "/orders", label: "Orders by buyer", icon: GitFork },
+  { href: "/po-master", label: "PO Master", icon: ClipboardList },
+  { href: "/master-data", label: "Master Data", icon: BookMarked },
   { href: "/intake", label: "Requirement Intake", icon: Upload },
   { href: "/quotes", label: "Quotes", icon: Boxes },
   { href: "/outreach", label: "Outreach", icon: Send },
