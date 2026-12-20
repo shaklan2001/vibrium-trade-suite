@@ -2,10 +2,10 @@
  * Read-only SNSPL catalogue and party masters, loaded from the local workbook.
  * Server only. Bank fields in the workbook are already last-4.
  */
-import { existsSync, readFileSync, statSync } from "fs";
 import path from "path";
 import * as XLSX from "xlsx";
 import { MASTER_DATA_SHEETS, type MasterDataRow, type MasterDataSheet } from "./masterDataTypes";
+import { readTradeWorkbook } from "./workbookStore";
 
 export { MASTER_DATA_SHEETS, type MasterDataRow, type MasterDataSheet };
 
@@ -59,7 +59,7 @@ export interface MasterDataPage {
 }
 
 interface CachedBook {
-  mtimeMs: number;
+  stamp: string;
   sheets: Record<MasterDataSheet, MasterDataRow[]>;
 }
 
@@ -95,19 +95,24 @@ function readSheet(wb: XLSX.WorkBook, name: string): MasterDataRow[] {
   });
 }
 
-export function loadMasterDataBook(): CachedBook {
+export async function loadMasterDataBook(): Promise<CachedBook> {
   const file = workbookPath();
-  if (!existsSync(file)) {
-    throw new Error("Master data workbook is missing. Build data/master-data/SNSPL_MASTER_DATA.xlsx first.");
+  let loaded: { buffer: Buffer; stamp: string };
+  try {
+    loaded = await readTradeWorkbook(file, "SNSPL_MASTER_DATA.xlsx", Boolean(process.env.MASTER_DATA_XLSX?.trim()));
+  } catch (err) {
+    if (err instanceof Error && err.message === "workbook is missing") {
+      throw new Error("Master data workbook is missing.");
+    }
+    throw err;
   }
-  const mtimeMs = statSync(file).mtimeMs;
-  if (cache && cache.mtimeMs === mtimeMs) return cache;
-  const wb = XLSX.read(readFileSync(file), { type: "buffer", cellDates: false });
+  if (cache && cache.stamp === loaded.stamp) return cache;
+  const wb = XLSX.read(loaded.buffer, { type: "buffer", cellDates: false });
   const sheets = {} as Record<MasterDataSheet, MasterDataRow[]>;
   for (const sheet of MASTER_DATA_SHEETS) {
     sheets[sheet] = readSheet(wb, SHEET_NAME[sheet]);
   }
-  cache = { mtimeMs, sheets };
+  cache = { stamp: loaded.stamp, sheets };
   return cache;
 }
 
@@ -153,8 +158,8 @@ function matchesFilters(row: MasterDataRow, query: MasterDataQuery): boolean {
   return true;
 }
 
-export function queryMasterData(query: MasterDataQuery): MasterDataPage {
-  const book = loadMasterDataBook();
+export async function queryMasterData(query: MasterDataQuery): Promise<MasterDataPage> {
+  const book = await loadMasterDataBook();
   const source = book.sheets[query.sheet];
   const filtered = source.filter((row) => matchesFilters(row, query));
   const start = (query.page - 1) * query.pageSize;
@@ -181,9 +186,9 @@ function mentions(row: MasterDataRow, id: string): boolean {
   return rowText(row).includes(id.toLowerCase());
 }
 
-export function masterDataSkuDetail(skuId: string): Record<string, unknown> | { error: string } {
+export async function masterDataSkuDetail(skuId: string): Promise<Record<string, unknown> | { error: string }> {
   if (!SKU_RE.test(skuId)) return { error: "skuId must look like SKU-0001." };
-  const book = loadMasterDataBook();
+  const book = await loadMasterDataBook();
   const product = book.sheets.products.find((row) => String(row.sku_id) === skuId);
   if (!product) return { error: "SKU not found." };
   const lines = book.sheets.lines.filter((row) => String(row.sku_id || "") === skuId);
@@ -199,9 +204,9 @@ export function masterDataSkuDetail(skuId: string): Record<string, unknown> | { 
   };
 }
 
-export function masterDataPartyDetail(partyId: string): Record<string, unknown> | { error: string } {
+export async function masterDataPartyDetail(partyId: string): Promise<Record<string, unknown> | { error: string }> {
   if (!PARTY_RE.test(partyId)) return { error: "partyId must look like PAR-0001." };
-  const book = loadMasterDataBook();
+  const book = await loadMasterDataBook();
   const party = book.sheets.parties.find((row) => String(row.party_id) === partyId);
   if (!party) return { error: "Party not found." };
   const vendor = book.sheets.vendors.find((row) => String(row.party_id) === partyId) || null;

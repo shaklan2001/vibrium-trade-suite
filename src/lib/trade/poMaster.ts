@@ -6,6 +6,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import path from "path";
 import * as XLSX from "xlsx";
 import { PO_MASTER_SHEETS, type PoMasterRow, type PoMasterSheet } from "./poMasterTypes";
+import { readTradeWorkbook } from "./workbookStore";
 
 export { PO_MASTER_SHEETS, type PoMasterRow, type PoMasterSheet };
 
@@ -53,7 +54,7 @@ export interface PoMasterPage {
 }
 
 interface CachedBook {
-  mtimeMs: number;
+  stamp: string;
   sheets: Record<PoMasterSheet, PoMasterRow[]>;
 }
 
@@ -153,19 +154,24 @@ function readSheet(wb: XLSX.WorkBook, name: string): PoMasterRow[] {
   });
 }
 
-export function loadPoMasterBook(): CachedBook {
+export async function loadPoMasterBook(): Promise<CachedBook> {
   const file = workbookPath();
-  if (!existsSync(file)) {
-    throw new Error("PO master workbook is missing. Build data/po-master/SNSPL_PO_MASTER.xlsx first.");
+  let loaded: { buffer: Buffer; stamp: string };
+  try {
+    loaded = await readTradeWorkbook(file, "SNSPL_PO_MASTER.xlsx", Boolean(process.env.PO_MASTER_XLSX?.trim()));
+  } catch (err) {
+    if (err instanceof Error && err.message === "workbook is missing") {
+      throw new Error("PO master workbook is missing.");
+    }
+    throw err;
   }
-  const mtimeMs = statSync(file).mtimeMs;
-  if (cache && cache.mtimeMs === mtimeMs) return cache;
-  const wb = XLSX.read(readFileSync(file), { type: "buffer", cellDates: false });
+  if (cache && cache.stamp === loaded.stamp) return cache;
+  const wb = XLSX.read(loaded.buffer, { type: "buffer", cellDates: false });
   const sheets = {} as Record<PoMasterSheet, PoMasterRow[]>;
   for (const sheet of PO_MASTER_SHEETS) {
     sheets[sheet] = readSheet(wb, SHEET_NAME[sheet]);
   }
-  cache = { mtimeMs, sheets };
+  cache = { stamp: loaded.stamp, sheets };
   return cache;
 }
 
@@ -224,8 +230,8 @@ function matchesFilters(row: PoMasterRow, query: PoMasterQuery, header?: PoMaste
   return true;
 }
 
-export function queryPoMaster(query: PoMasterQuery): PoMasterPage {
-  const book = loadPoMasterBook();
+export async function queryPoMaster(query: PoMasterQuery): Promise<PoMasterPage> {
+  const book = await loadPoMasterBook();
   const headers = book.sheets.headers;
   const headerById = new Map(headers.map((row) => [String(row.po_id || ""), row]));
   const source = book.sheets[query.sheet];
@@ -246,9 +252,9 @@ export function queryPoMaster(query: PoMasterQuery): PoMasterPage {
   };
 }
 
-export function poMasterDetail(poId: string): Record<string, PoMasterRow[]> | { error: string } {
+export async function poMasterDetail(poId: string): Promise<Record<string, PoMasterRow[]> | { error: string }> {
   if (!PO_ID_RE.test(poId)) return { error: "poId must look like PO-0001." };
-  const book = loadPoMasterBook();
+  const book = await loadPoMasterBook();
   const header = book.sheets.headers.find((row) => String(row.po_id) === poId);
   if (!header) return { error: "PO not found." };
   const pick = (sheet: PoMasterSheet) =>
