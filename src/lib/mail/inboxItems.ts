@@ -3,7 +3,7 @@ import { preferredStage } from "./agentStage";
 import { partyRole, type ClassifyContext } from "./classify";
 import { freshText, outcomeFor, parse } from "./inbox";
 import { mailRef } from "./mailLink";
-import type { InboxItem, InboxMessage, InboxOutcome } from "./inboxTypes";
+import type { InboxFile, InboxItem, InboxMessage, InboxOutcome } from "./inboxTypes";
 import { AGENT_NAMES, cleanSubject, factsFor, firstName, templateDraft } from "./replyDraft";
 import type { InboxMessageRow, MailConnectionRow, StoredAttachment } from "./types";
 
@@ -39,6 +39,26 @@ function attachmentNames(row: InboxMessageRow) {
   return list.filter((a) => a.name && !a.inline && !/^image\d+\./i.test(a.name)).map((a) => a.name);
 }
 
+const REASONS: Record<string, string> = {
+  not_trade: "Skipped: the mail looked like non-trade mail",
+  too_large: "Too large to store",
+  inline: "Inline image",
+  no_bucket: "Cloud storage is not configured",
+};
+
+function attachmentFiles(row: InboxMessageRow): InboxFile[] {
+  const list = parse<StoredAttachment[]>(row.attachments_json, []);
+  return list
+    .filter((a) => a.name && !a.inline && !/^image\d+\./i.test(a.name))
+    .map((a) => ({
+      name: a.name,
+      sha256: a.sha256,
+      size: a.size,
+      stored: Boolean(a.s3_key),
+      reason: a.s3_key ? undefined : REASONS[a.skipped || ""] || (a.skipped ? "Upload failed" : "Not stored"),
+    }));
+}
+
 function toMessage(row: InboxMessageRow, ctx: ItemContext): InboxMessage {
   const from = (row.from_email || "").toLowerCase();
   return {
@@ -52,6 +72,7 @@ function toMessage(row: InboxMessageRow, ctx: ItemContext): InboxMessage {
     subject: row.subject || "",
     body: freshText(row.body_text || "", row.subject || ""),
     attachments: attachmentNames(row),
+    files: attachmentFiles(row),
     internal: ctx.classify.ownEmails?.includes(from) || partyRole(from, ctx.classify) === "internal",
   };
 }
