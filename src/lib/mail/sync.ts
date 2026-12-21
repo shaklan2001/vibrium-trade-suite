@@ -147,6 +147,131 @@ function messageRow(
   };
 }
 
+/** What one ingested mail writes to: the rows to insert, payment rows, deals touched, counts. */
+export type IngestEnv = {
+  conn: MailConnectionRow;
+  store: MailStore;
+  ctx: ClassifyContext;
+  /** internet Message-ID → deal key, for replies in the same batch. */
+  threadMap: Map<string, string>;
+  pending: StoredMailMessage[];
+  payments: PaymentRow[];
+  touched: Set<string>;
+  stats: { ingested: number; noise: number };
+};
+
+/**
+ * One raw mail (RFC 822) → a stored row: parse, noise filter, thread into a deal, upload its
+ * files to S3 and read their text. Shared by the IMAP sync and the Outlook (PST) import.
+ * `refId` is the provider id; its folder part says inbox or sent (folderForRef).
+ */
+export async function ingestRaw(raw: Buffer, refId: string, env: IngestEnv): Promise<void> {
+  const { conn, store, ctx, threadMap, pending, payments, touched, stats } = env;
+  const ref = { id: refId };
+  const mail = await parseRawMail(raw);
+  const common: Partial<StoredMailMessage> = {
+    thread_key: threadKeyFor(mail.subject, mail.internet_message_id || ref.id),
+    folder: folderForRef(ref.id),
+    internet_message_id: mail.internet_message_id,
+    in_reply_to: mail.in_reply_to,
+    references_json: mail.references.slice(-20),
+    subject: mail.subject,
+    from_email: mail.from_email,
+    from_name: mail.from_name,
+    to_text: mail.to_text.slice(0, 2000),
+    cc_text: mail.cc_text.slice(0, 2000),
+    sent_at: mail.sent_at,
+    role: partyRole(mail.from_email, ctx),
+  };
+
+  if (isNoiseMessage(mail, ctx)) {
+    // Not a deal, but still mail: keep the text so the shared inbox shows it.
+    // Every file is uploaded to cloud storage so it opens in the inbox (KYC, tickets, policies…).
+    // Only bank statements are also read now: payment reconciliation needs them; the rest are read when opened.
+    const readNow = isBankStatementMail(mail.from_email, mail.subject);
+    const files: StoredAttachment[] = [];
+    for (const a of mail.attachments) {
+      const stored = await storeAttachment(a.meta, a.content).catch((err) => {
+        console.warn("[mail/sync] upload failed", a.meta.name, err instanceof Error ? err.message : err);
+        return { ...a.meta, skipped: "upload_failed" };
+      });
+      files.push(stored);
+      if (readNow) await ensureDocText(stored, a.content).catch(() => null);
+    }
+    pending.push(
+      messageRow(conn, ref.id, {
+        ...common,
+        status: "noise",
+        body_text: mail.body_text,
+        attachments_json: files,
+      }),
+    );
+    stats.noise += 1;
+    return;
+  }
+
+  // Thread: inherit the deal of any message this one replies to.
+  const parents = [mail.in_reply_to, ...[...mail.references].reverse()].filter(
+    (p): p is string => Boolean(p),
+  );
+  let dealKey = parents.map((p) => threadMap.get(p)).find(Boolean) || null;
+  if (!dealKey && parents.length) {
+    const found = await store.dealKeysForMessageIds(parents);
+    dealKey = parents.map((p) => found[p]).find(Boolean) || null;
+  }
+  if (!dealKey) {
+    dealKey = dealKeyFor(mail.subject, mail.internet_message_id || ref.id);
+  }
+
+  const paymentMail = isPaymentCandidate(
+    mail.subject,
+    freshText(mail.body_text, mail.subject),
+    mail.attachments.map((a) => a.meta.name),
+  );
+  const attachments: StoredAttachment[] = [];
+  for (const att of mail.attachments) {
+    try {
+      const image =
+        /\.(jpe?g|png|gif|tiff?|webp)$/i.test(att.meta.name) ||
+        (att.meta.content_type || "").startsWith("image/");
+      const keepInline = Boolean(
+        att.meta.inline && paymentMail && image && att.meta.size >= PAYMENT_IMAGE_MIN_BYTES,
+      );
+      const stored = await storeAttachment(att.meta, att.content, { allowInline: keepInline });
+      attachments.push(stored);
+      // Document layer: text for PDFs, sheets and Word files, cached by content (read once);
+      // scans and photographed documents go to OCR (collected on a later cycle).
+      const text = await ensureDocText(stored, att.content).catch((err) => {
+        console.warn("[docs] text failed", stored.name, err);
+        return null;
+      });
+      if (ocrEnabled() && (wantsOcr(stored, text) || (paymentMail && wantsPaymentImageOcr(stored)))) {
+        await startOcr(stored).catch((err) => console.warn("[ocr] not started", stored.name, err instanceof Error ? err.message : err));
+      }
+    } catch (err) {
+      attachments.push({
+        ...att.meta,
+        skipped: `upload_failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200),
+      });
+    }
+  }
+
+  const stored = messageRow(conn, ref.id, {
+    ...common,
+    deal_key: dealKey,
+    body_text: mail.body_text,
+    attachments_json: attachments,
+    status: "ingested",
+  });
+  pending.push(stored);
+  // Payment emails go to the ledger; the Payment Reader reads them on this or a later cycle.
+  const payment = paymentRowFor(stored, conn.email);
+  if (payment) payments.push(payment);
+  if (mail.internet_message_id) threadMap.set(mail.internet_message_id, dealKey);
+  touched.add(dealKey);
+  stats.ingested += 1;
+}
+
 /**
  * Pull new mail for one connection: list → dedupe → fetch raw → parse →
  * noise filter → thread into a deal_key → store attachments → mark deals dirty.
@@ -192,7 +317,7 @@ export async function syncConnection(
 
     const batch = fresh.slice(0, MAIL_LIMITS.messagesPerRun);
     const threadMap = new Map<string, string>();
-    let pending: StoredMailMessage[] = [];
+    const pending: StoredMailMessage[] = [];
     const payments: PaymentRow[] = [];
     let handled = 0;
 
@@ -201,8 +326,7 @@ export async function syncConnection(
         await queueNewPayments(store, payments.splice(0)).catch((err) => console.warn("[payments] queue failed", err));
       }
       if (!pending.length) return;
-      await store.insertMessages(pending);
-      pending = [];
+      await store.insertMessages(pending.splice(0));
     };
 
     for (const ref of batch) {
@@ -220,108 +344,7 @@ export async function syncConnection(
           stats.errors += 1;
           continue;
         }
-        const mail = await parseRawMail(raw);
-        const common: Partial<StoredMailMessage> = {
-          thread_key: threadKeyFor(mail.subject, mail.internet_message_id || ref.id),
-          folder: folderForRef(ref.id),
-          internet_message_id: mail.internet_message_id,
-          in_reply_to: mail.in_reply_to,
-          references_json: mail.references.slice(-20),
-          subject: mail.subject,
-          from_email: mail.from_email,
-          from_name: mail.from_name,
-          to_text: mail.to_text.slice(0, 2000),
-          cc_text: mail.cc_text.slice(0, 2000),
-          sent_at: mail.sent_at,
-          role: partyRole(mail.from_email, ctx),
-        };
-
-        if (isNoiseMessage(mail, ctx)) {
-          // Not a deal, but still mail: keep the text so the shared inbox shows it.
-          // Every file is uploaded to cloud storage so it opens in the inbox (KYC, tickets, policies…).
-          // Only bank statements are also read now: payment reconciliation needs them; the rest are read when opened.
-          const readNow = isBankStatementMail(mail.from_email, mail.subject);
-          const files: StoredAttachment[] = [];
-          for (const a of mail.attachments) {
-            const stored = await storeAttachment(a.meta, a.content).catch((err) => {
-              console.warn("[mail/sync] upload failed", a.meta.name, err instanceof Error ? err.message : err);
-              return { ...a.meta, skipped: "upload_failed" };
-            });
-            files.push(stored);
-            if (readNow) await ensureDocText(stored, a.content).catch(() => null);
-          }
-          pending.push(
-            messageRow(conn, ref.id, {
-              ...common,
-              status: "noise",
-              body_text: mail.body_text,
-              attachments_json: files,
-            }),
-          );
-          stats.noise += 1;
-          continue;
-        }
-
-        // Thread: inherit the deal of any message this one replies to.
-        const parents = [mail.in_reply_to, ...[...mail.references].reverse()].filter(
-          (p): p is string => Boolean(p),
-        );
-        let dealKey = parents.map((p) => threadMap.get(p)).find(Boolean) || null;
-        if (!dealKey && parents.length) {
-          const found = await store.dealKeysForMessageIds(parents);
-          dealKey = parents.map((p) => found[p]).find(Boolean) || null;
-        }
-        if (!dealKey) {
-          dealKey = dealKeyFor(mail.subject, mail.internet_message_id || ref.id);
-        }
-
-        const paymentMail = isPaymentCandidate(
-          mail.subject,
-          freshText(mail.body_text, mail.subject),
-          mail.attachments.map((a) => a.meta.name),
-        );
-        const attachments: StoredAttachment[] = [];
-        for (const att of mail.attachments) {
-          try {
-            const image =
-              /\.(jpe?g|png|gif|tiff?|webp)$/i.test(att.meta.name) ||
-              (att.meta.content_type || "").startsWith("image/");
-            const keepInline = Boolean(
-              att.meta.inline && paymentMail && image && att.meta.size >= PAYMENT_IMAGE_MIN_BYTES,
-            );
-            const stored = await storeAttachment(att.meta, att.content, { allowInline: keepInline });
-            attachments.push(stored);
-            // Document layer: text for PDFs, sheets and Word files, cached by content (read once);
-            // scans and photographed documents go to OCR (collected on a later cycle).
-            const text = await ensureDocText(stored, att.content).catch((err) => {
-              console.warn("[docs] text failed", stored.name, err);
-              return null;
-            });
-            if (ocrEnabled() && (wantsOcr(stored, text) || (paymentMail && wantsPaymentImageOcr(stored)))) {
-              await startOcr(stored).catch((err) => console.warn("[ocr] not started", stored.name, err instanceof Error ? err.message : err));
-            }
-          } catch (err) {
-            attachments.push({
-              ...att.meta,
-              skipped: `upload_failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200),
-            });
-          }
-        }
-
-        const stored = messageRow(conn, ref.id, {
-          ...common,
-          deal_key: dealKey,
-          body_text: mail.body_text,
-          attachments_json: attachments,
-          status: "ingested",
-        });
-        pending.push(stored);
-        // Payment emails go to the ledger; the Payment Reader reads them on this or a later cycle.
-        const payment = paymentRowFor(stored, conn.email);
-        if (payment) payments.push(payment);
-        if (mail.internet_message_id) threadMap.set(mail.internet_message_id, dealKey);
-        touched.add(dealKey);
-        stats.ingested += 1;
+        await ingestRaw(raw, ref.id, { conn, store, ctx, threadMap, pending, payments, touched, stats });
       } catch (err) {
         if (err instanceof MailAuthError) throw err;
         stats.errors += 1;
