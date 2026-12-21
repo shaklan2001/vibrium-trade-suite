@@ -745,11 +745,15 @@ export async function runMailCycle(opts: {
   const all = await store.listConnections();
   // Sender roles learned from the deal book (rebuilt at most daily); static lists still apply without it.
   await ensureLearnedRoles({ ownEmails: all.map((c) => c.email), rebuild: true });
-  const targets = all.filter(
-    (c) =>
-      (opts.connectionId ? c.id === opts.connectionId : true) &&
-      (c.status === "active" || c.status === "error"),
-  );
+  // Longest-waiting mailbox first: a big mailbox can use up a run's time, and a fixed order
+  // left the last ones in the list unsynced for days.
+  const targets = all
+    .filter(
+      (c) =>
+        (opts.connectionId ? c.id === opts.connectionId : true) &&
+        (c.status === "active" || c.status === "error"),
+    )
+    .sort((a, b) => (a.last_sync_at || "").localeCompare(b.last_sync_at || ""));
   // Leave time at the end to start / finalize worker executions.
   const syncDeadline = opts.deadline - Math.min(12_000, (opts.deadline - Date.now()) * 0.3);
   const connections: SyncResult[] = [];

@@ -16,8 +16,9 @@ export function threadKeyFor(subject: string | null | undefined, fallbackId: str
   return key || fallbackId;
 }
 
-/** IMAP ref ids look like imap:<path>:<uidvalidity>:<uid>; anything not INBOX is Sent. */
+/** IMAP ref ids look like imap:<path>:<uidvalidity>:<uid>; the folder name says received or sent. */
 export function folderForRef(refId: string): MailFolder {
   const path = decodeURIComponent(refId.split(":")[1] || "");
-  return path.toUpperCase() === "INBOX" ? "inbox" : "sent";
+  // Sent folder ("INBOX.Sent", "Sent Items", …) is ours; INBOX and filed folders (Archive, per-supplier) are received mail.
+  return /(^|[./])sent( items| messages| mail)?$/i.test(path) ? "sent" : "inbox";
 }
