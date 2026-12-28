@@ -22,7 +22,7 @@ export default function OrdersByBuyerPage() {
     <div>
       <PageHeader
         title="Orders by buyer"
-        description="Each buyer groups its orders. Open an order for its timeline (five stages from PO to payment), items, value and margin. Ask Copilot to add anything the mail is missing."
+        description="Each buyer groups its orders. Open an order to see its next step, who does it and by when, then its timeline, items, value and margin. Ask Copilot to add anything the mail is missing."
       />
       {loading ? <ListSkeleton rows={8} /> : <BuyerFishbone deals={deals} />}
     </div>

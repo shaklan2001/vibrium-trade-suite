@@ -46,6 +46,20 @@ function parseRef(id: string) {
   return { path: decodeURIComponent(path || ""), validity, uid: Number(uid) };
 }
 
+/** Not mail to read: junk, trash, drafts, and containers that hold no messages. */
+const SKIP_USE = new Set(["\\Junk", "\\Trash", "\\Drafts", "\\All", "\\Flagged"]);
+
+/**
+ * Folders the sync reads: INBOX, then Sent (its share of the listing is kept), then every
+ * other folder people file mail into (Archive, per-supplier folders, …).
+ */
+export function imapFolders(boxes: { path: string; specialUse?: string; flags?: Set<string> }[]): string[] {
+  const usable = boxes.filter((b) => !b.flags?.has("\\Noselect") && !SKIP_USE.has(b.specialUse || "") && !/^(inbox\.)?(spam|junk|trash|deleted|drafts?)( items)?$/i.test(b.path));
+  const sent = usable.find((b) => b.specialUse === "\\Sent");
+  const rest = usable.filter((b) => b.path !== "INBOX" && b !== sent).map((b) => b.path).sort();
+  return ["INBOX", ...(sent && sent.path !== "INBOX" ? [sent.path] : []), ...rest];
+}
+
 export const openImapSession: OpenSession = async (conn, secret) => {
   const cfg = conn.settings_json.imap;
   if (!cfg) throw new Error("IMAP settings missing");
@@ -65,10 +79,8 @@ export const openImapSession: OpenSession = async (conn, secret) => {
     secret,
     secretChanged: false,
     async listSince(since, cap, before) {
-      const folders = ["INBOX"];
       const boxes = await client.list();
-      const sent = boxes.find((b) => b.specialUse === "\\Sent");
-      if (sent && sent.path !== "INBOX") folders.push(sent.path);
+      const folders = imapFolders(boxes);
       // The inbox gets most of the room; the sent folder keeps a share so replies are never crowded out.
       const sentShare = folders.length > 1 ? Math.floor(cap * 0.2) : 0;
 

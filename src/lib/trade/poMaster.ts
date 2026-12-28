@@ -7,6 +7,7 @@ import path from "path";
 import * as XLSX from "xlsx";
 import { PO_MASTER_SHEETS, type PoMasterRow, type PoMasterSheet } from "./poMasterTypes";
 import { readTradeWorkbook } from "./workbookStore";
+import { poJourney } from "./poJourney";
 
 export { PO_MASTER_SHEETS, type PoMasterRow, type PoMasterSheet };
 
@@ -27,6 +28,12 @@ const SHEET_NAME: Record<PoMasterSheet, string> = {
 
 const BOOKS = new Set(["agency", "trader", "hybrid", "unclear"]);
 const PO_ID_RE = /^PO-\d{4}$/;
+/** A buyer, factory or trader from the master data: its orders on the PO book. */
+const PARTY_FILTERS = [
+  { param: "buyer", field: "buyer_id", re: /^CUS-\d{4}$/, example: "CUS-0001" },
+  { param: "vendor", field: "vendor_id", re: /^VEN-\d{4}$/, example: "VEN-0001" },
+  { param: "trader", field: "trader_id", re: /^TRD-\d{4}$/, example: "TRD-0001" },
+] as const;
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_QUERY_LEN = 80;
@@ -37,6 +44,8 @@ export interface PoMasterQuery {
   poId: string;
   book: string;
   status: string;
+  /** Orders of one buyer, factory or trader (headers only). */
+  party: { field: "buyer_id" | "vendor_id" | "trader_id"; id: string } | null;
   page: number;
   pageSize: number;
 }
@@ -51,6 +60,8 @@ export interface PoMasterPage {
   books: string[];
   statuses: string[];
   builtFrom: string;
+  /** With a party filter: where its orders stand, across all of them (not just this page). */
+  summary?: { orders: number; open: number; late: number; undated: number };
 }
 
 interface CachedBook {
@@ -194,6 +205,15 @@ export function parsePoMasterQuery(params: URLSearchParams): PoMasterQuery | { e
   if (book && !BOOKS.has(book)) return { error: "book must be agency, trader, hybrid, or unclear." };
   const status = (params.get("status") || "").trim();
   if (status.length > 40) return { error: "status is too long." };
+  let party: PoMasterQuery["party"] = null;
+  for (const f of PARTY_FILTERS) {
+    const raw = (params.get(f.param) || "").trim();
+    if (!raw) continue;
+    if (!f.re.test(raw)) return { error: `${f.param} must look like ${f.example}.` };
+    if (party) return { error: "Filter by one buyer, vendor or trader at a time." };
+    party = { field: f.field, id: raw };
+  }
+  if (party && sheetRaw !== "headers") return { error: "buyer, vendor and trader filter the orders (headers) sheet only." };
   const page = asInt(params.get("page"), 1);
   const pageSize = asInt(params.get("pageSize"), DEFAULT_PAGE_SIZE);
   if (page == null || page < 1) return { error: "page must be a positive integer." };
@@ -206,6 +226,7 @@ export function parsePoMasterQuery(params: URLSearchParams): PoMasterQuery | { e
     poId,
     book,
     status,
+    party,
     page,
     pageSize,
   };
@@ -220,6 +241,7 @@ function rowText(row: PoMasterRow): string {
 
 function matchesFilters(row: PoMasterRow, query: PoMasterQuery, header?: PoMasterRow): boolean {
   if (query.poId && String(row.po_id || "") !== query.poId) return false;
+  if (query.party && String(row[query.party.field] || "") !== query.party.id) return false;
   const book = String(row.business_line || header?.business_line || "");
   const status = String(row.status || header?.status || "");
   if (query.book && book !== query.book) return false;
@@ -235,7 +257,21 @@ export async function queryPoMaster(query: PoMasterQuery): Promise<PoMasterPage>
   const headers = book.sheets.headers;
   const headerById = new Map(headers.map((row) => [String(row.po_id || ""), row]));
   const source = book.sheets[query.sheet];
-  const filtered = source.filter((row) => matchesFilters(row, query, headerById.get(String(row.po_id || ""))));
+  let filtered = source.filter((row) => matchesFilters(row, query, headerById.get(String(row.po_id || ""))));
+  let summary: PoMasterPage["summary"];
+  if (query.party) {
+    // One party's orders: open ones first, the latest-running at the top.
+    const now = Date.now();
+    const ranked = filtered.map((row) => ({ row, j: poJourney(row, [], now) }));
+    ranked.sort((a, b) => Number(a.j.closed) - Number(b.j.closed) || b.j.lateDays - a.j.lateDays);
+    filtered = ranked.map((x) => x.row);
+    summary = {
+      orders: ranked.length,
+      open: ranked.filter((x) => !x.j.closed).length,
+      late: ranked.filter((x) => x.j.lateDays > 0).length,
+      undated: ranked.filter((x) => !x.j.closed && x.j.undated).length,
+    };
+  }
   const start = (query.page - 1) * query.pageSize;
   const books = [...new Set(headers.map((row) => String(row.business_line || "")).filter(Boolean))].sort();
   const statuses = [...new Set(headers.map((row) => String(row.status || "")).filter(Boolean))].sort();
@@ -249,6 +285,7 @@ export async function queryPoMaster(query: PoMasterQuery): Promise<PoMasterPage>
     books,
     statuses,
     builtFrom: path.basename(workbookPath()),
+    ...(summary ? { summary } : {}),
   };
 }
 

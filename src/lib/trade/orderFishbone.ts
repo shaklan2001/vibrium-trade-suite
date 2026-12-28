@@ -18,9 +18,9 @@ import type { CommissionEntry } from "@/lib/trade/commissionParse";
 import { stepKeyOf, type StepRecord, type StepRecords } from "@/lib/trade/orderSteps";
 
 const DAY = 86_400_000;
-/** Same window as the inbox (src/lib/mail/viewWindow.ts): one year shown, quiet for 6 months = dead. */
+/** Same window as the inbox (src/lib/mail/viewWindow.ts): one year shown, quiet for a year = dead. */
 const VIEW_DAYS = 365;
-const DEAD_DAYS = 180;
+const DEAD_DAYS = 365;
 /** Margin floor (policy POL-FIN-001). */
 export const MARGIN_FLOOR_PCT = 8;
 
@@ -204,6 +204,18 @@ const withPrefix = (prefix: string, no: string) => (new RegExp(`^${prefix}\\b`, 
  * ("Loving Pets Corporation, 110 Melrich Road, …" → "Loving Pets Corporation")
  * and calms ALL-CAPS names to title case.
  */
+/**
+ * The factory's name. Some threads only name the factory by a person's email address;
+ * then the PI's factory name is used, else the company's mail domain, never the address.
+ */
+function supplierName(deal: Deal): string {
+  const named = dealSupplier(deal);
+  const isMail = named.includes("@");
+  if (named && !isMail) return named;
+  if (deal.pi?.factory?.trim()) return deal.pi.factory.trim();
+  return isMail ? named.split("@").pop()?.trim() || "" : "";
+}
+
 export function buyerDisplayName(raw: string): string {
   let n = raw.trim().replace(/\s+/g, " ").replace(/^M\/S\.?\s+/i, "");
   if (!n || /^\S+@\S+$/.test(n)) return n;
@@ -526,7 +538,7 @@ export function buildOrderFish(deal: Deal, now = Date.now(), ctx?: MarginContext
     po: poNo,
     pi: piNo,
     label: poNo ? withPrefix("PO", poNo) : piNo ? withPrefix("PI", piNo) : deal.code,
-    supplier: buyerDisplayName(dealSupplier(deal) || deal.pi?.factory || ""),
+    supplier: buyerDisplayName(supplierName(deal)),
     bones,
     current,
     preOrder,

@@ -5,7 +5,7 @@ import { MAIL_LIMITS } from "./config";
  * this only decides which conversations are listed.
  *
  *   last activity  ≤ 12 months ago  → listed (the one-year view)
- *   no activity for 6 months      → "dead", not listed (mail threads and deals alike)
+ *   no activity for a year (MAIL_DEAD_DAYS) → "dead", not listed (mail threads and deals alike)
  */
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -23,7 +23,7 @@ export function isDead(lastAt: string | number | Date, now = Date.now()) {
   return Number.isFinite(t) && t < viewCutoffs(now).deadBefore;
 }
 
-/** A processed-deal row is live while its last mail (or, failing that, its processing) is under 6 months old. */
+/** A processed-deal row is live while its last mail (or, failing that, its processing) is inside the dead cutoff (a year). */
 export function isLiveDealRow(row: { date_end?: string | null; processed_at?: string | null }, now = Date.now()) {
   const at = row.date_end || row.processed_at;
   return !at || !isDead(at, now);

@@ -1,0 +1,72 @@
+/* SNSPL order lifecycle, requirements and open questions (/docs, Ops).
+   Same quiet look as the rest of the suite: white cards, grey rules,
+   one accent for what is selected, red only for what is still open. */
+
+.pm { display: flex; flex-direction: column; min-width: 0; }
+.pm-lead { max-width: 62rem; margin: 0 0 1rem; font-size: 0.9rem; line-height: 1.55; color: var(--muted); }
+.pm-note { max-width: 62rem; margin: 0.6rem 0 0; font-size: 0.82rem; line-height: 1.5; color: var(--muted); }
+.pm-red { color: var(--critical); }
+
+.pm-lens { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.pm-chip { min-height: 2.1rem; padding: 0 0.8rem; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-raised); color: var(--ink); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
+.pm-chip:hover { border-color: color-mix(in srgb, var(--ink) 40%, var(--line)); }
+.pm-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.pm-chip:focus-visible, .pm-stage:focus-visible, .pm-step summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Eight stages in order, left to right */
+.pm-stages { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 0.5rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.pm-stage { display: flex; flex-direction: column; align-items: flex-start; gap: 0.2rem; width: 100%; height: 100%; padding: 0.7rem 0.75rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--bg-raised); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
+.pm-stage:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.pm-stage[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+.pm-stage-no { font-size: 0.75rem; font-weight: 700; color: var(--accent); }
+.pm-stage-name { font-size: 0.86rem; font-weight: 700; line-height: 1.25; }
+.pm-stage-meta { font-size: 0.74rem; color: var(--muted); }
+.pm-stage-dept { margin-top: auto; padding-top: 0.25rem; font-size: 0.72rem; color: var(--muted); }
+
+/* Steps of the open stage */
+.pm-steps { margin: 0; padding: 0; list-style: none; }
+.pm-step + .pm-step { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.pm-step summary { display: grid; grid-template-columns: 1rem 2.6rem minmax(0, 1fr) auto; align-items: start; gap: 0.6rem; padding: 0.7rem 1rem; cursor: pointer; list-style: none; }
+.pm-step summary::-webkit-details-marker { display: none; }
+.pm-step summary:hover { background: var(--muted-bg); }
+.pm-caret { width: 1rem; height: 1rem; margin-top: 0.1rem; color: var(--muted); transition: transform 0.15s; }
+.pm-step details[open] .pm-caret { transform: rotate(90deg); color: var(--ink); }
+.pm-step-id { font-size: 0.8rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pm-step-t { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.88rem; font-weight: 600; color: var(--ink); }
+.pm-step-t small { font-size: 0.8rem; font-weight: 400; line-height: 1.45; color: var(--muted); }
+.pm-step-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.3rem; }
+.pm-step.k-if { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warning) 55%, transparent); }
+.pm-step.k-gate { background: color-mix(in srgb, var(--info-bg) 55%, transparent); }
+.pm-step.k-confirm { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--critical) 55%, transparent); }
+.pm-step.is-off summary { opacity: 0.5; }
+.pm-step-body { padding: 0 1rem 0.9rem 4.8rem; }
+.pm-step-body dl { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); gap: 0.35rem 1rem; margin: 0; font-size: 0.83rem; }
+.pm-step-body dl > div { display: contents; }
+.pm-step-body dt { color: var(--muted); }
+.pm-step-body dd { margin: 0; color: var(--ink); line-height: 1.5; }
+.pm-appnote { display: block; margin-top: 0.25rem; color: var(--muted); }
+.pm-app { margin: 0; padding: 0.7rem 1rem; border-top: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+
+/* Requirements */
+.pm-principles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem 1.5rem; margin: 0; padding: 0.9rem 1rem; list-style: none; }
+.pm-principles li { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.83rem; line-height: 1.45; color: var(--muted); }
+.pm-principles b { color: var(--ink); }
+.pm-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1rem; margin-bottom: 0.75rem; }
+.pm-actions { display: inline-flex; align-items: center; gap: 0.75rem; }
+.pm-req { min-width: 20rem; white-space: normal; line-height: 1.45; }
+.pm .badge { white-space: nowrap; }
+
+@media (max-width: 1100px) {
+  .pm-stages { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .pm-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pm-step summary { grid-template-columns: 1rem 2.4rem minmax(0, 1fr); }
+  .pm-step-tags { grid-column: 3; justify-content: flex-start; }
+  .pm-step-body { padding-left: 1rem; }
+  .pm-step-body dl { grid-template-columns: 1fr; }
+  .pm-principles { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-chip, .pm-stage, .pm-caret { transition: none; }
+}

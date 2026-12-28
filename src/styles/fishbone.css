@@ -21,7 +21,8 @@
 .fb-count { margin: 0 0 0 auto; font-size: 0.85rem; color: var(--muted); }
 
 /* Level 1: buyer groups (outline rows like an Excel group) */
-.fb-grid { border: 1px solid var(--line); border-radius: 0.75rem; background: var(--bg-raised); overflow: hidden; }
+/* clip, not hidden: hidden would make this a scroll box and stop the order list header from sticking. */
+.fb-grid { border: 1px solid var(--line); border-radius: 0.75rem; background: var(--bg-raised); overflow: clip; }
 .fb-group + .fb-group { border-top: 1px solid var(--line); }
 .fb-group-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 1.1rem; width: 100%; min-height: 4rem; padding: 0.75rem 1.25rem; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; font: inherit; transition: background-color 0.15s; }
 .fb-group-head:hover:not(:disabled) { background: var(--muted-bg); }
@@ -51,13 +52,16 @@
 /* Open / close animation (groups, orders, stage panels) */
 .fb-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.28s ease, opacity 0.22s ease; }
 .fb-collapse.is-open { grid-template-rows: 1fr; opacity: 1; }
-.fb-collapse-in { min-height: 0; overflow: hidden; }
+.fb-collapse-in { min-height: 0; overflow: clip; }
 
 /* Level 2: the buyer's orders as a plain list */
 .fb-list { padding: 0.25rem 0 0.5rem; background: color-mix(in srgb, var(--muted-bg) 35%, var(--bg-raised)); }
 .fb-lrow { display: grid; grid-template-columns: 1.25rem minmax(9rem, 1.3fr) minmax(8rem, 1.2fr) minmax(12rem, 1.5fr) 6.5rem 6rem 5.5rem; align-items: center; gap: 1rem; padding: 0 1.25rem 0 2.9rem; }
 .fb-lrow .n { text-align: right; font-variant-numeric: tabular-nums; }
 .fb-lhead { min-height: 2.1rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+/* The column header stays under the top bar while a long order list scrolls. */
+.fb-list > .fb-lhead { position: sticky; top: var(--topbar-height); z-index: 2; background: color-mix(in srgb, var(--muted-bg) 35%, var(--bg-raised)); border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.fb-list > .fb-lhead + .fb-po { border-top: 0; }
 .fb-po { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
 .fb-prow { width: 100%; min-height: 3.4rem; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; font: inherit; font-size: 0.85rem; transition: background-color 0.15s; }
 .fb-prow:hover { background: var(--bg-raised); }

@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/po-master
  *   ?sheet=headers&page=1&pageSize=50&q=&book=&status=
+ *   ?sheet=headers&buyer=CUS-0001 (or vendor=VEN-…, trader=TRD-…)   one party's orders, open first
  *   ?poId=PO-0001   one order and its document chain
  * Signed-in users only (middleware).
  */
