@@ -11,6 +11,8 @@ import { PaginationBar } from "@/components/ui/pagination";
 import { KpiTile } from "@/components/ops/command-center-ui";
 import { useHashTab } from "@/lib/useHashTab";
 import type { PoMasterRow, PoMasterSheet } from "@/lib/trade/poMasterTypes";
+import { journeyDay } from "@/lib/trade/orderJourney";
+import { poJourney } from "@/lib/trade/poJourney";
 
 const TABS = [
   "headers",
@@ -35,7 +37,7 @@ const TAB_LABEL: Record<(typeof TABS)[number], string> = {
 };
 
 const COLUMNS: Record<(typeof TABS)[number], string[]> = {
-  headers: ["order_no", "po_no_as_written", "buyer_po_no", "trader_po_no", "po_id", "business_line", "buyer_id", "vendor_id", "status", "buyer_side_value", "invoice_value", "po_document", "fraud_risk"],
+  headers: ["order_no", "po_no_as_written", "buyer_po_no", "trader_po_no", "po_id", "business_line", "buyer_id", "vendor_id", "status", "next_step", "buyer_side_value", "invoice_value", "po_document", "fraud_risk"],
   lines: ["po_id", "line_no", "sku_id", "item_as_written", "qty_ordered", "buyer_unit_price", "factory_unit_price", "invoice_unit_price", "qty_shipped"],
   documents: ["po_id", "doc_type", "doc_no", "doc_date", "file_name", "amount", "link_confidence"],
   payments: ["po_id", "payment_id", "leg", "received_or_paid_amount", "currency", "proof_type", "allocation", "link_confidence", "payer", "payee"],
@@ -81,6 +83,30 @@ function statusTone(status: string): "neutral" | "success" | "warning" | "danger
   if (status === "Shipped" || status === "Invoiced") return "info";
   return "neutral";
 }
+
+/** The PO's next step and when it is due, from its status and PO date. */
+function NextStepCell({ row }: { row: PoMasterRow }) {
+  const j = poJourney(row);
+  if (j.closed || !j.current) return <span className="text-[var(--muted)]">Closed</span>;
+  const c = j.current;
+  return (
+    <span className="oj-next-cell">
+      <span>{c.def.label}</span>
+      <small className={c.lateDays ? "oj-red" : undefined}>
+        {c.expected ? (c.lateDays ? `Late ${c.lateDays} d` : `Due ${journeyDay(c.expected)}`) : "No PO date"}
+      </small>
+    </span>
+  );
+}
+
+/** "po_no_as_written" → "PO no as written": sentence case, acronyms kept. */
+function columnLabel(col: string): string {
+  const words = col.split("_").map((w) => (/^(po|pi|id|sku)$/.test(w) ? w.toUpperCase() : w));
+  const text = words.join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const ONE_LINE = new Set(["po_id", "buyer_id", "vendor_id", "status", "doc_date", "payment_id", "review_id", "sku_id"]);
 
 function poHref(poId: string): string {
   return `/po-master/${encodeURIComponent(poId)}`;
@@ -220,12 +246,12 @@ export function PoMasterView() {
 
       {list ? (
         <>
-          <div className="e3-table-wrap">
+          <div className="e3-table-wrap oj-scroll">
             <table className="e3-table">
               <thead>
                 <tr>
                   {columns.map((col) => (
-                    <th key={col}>{col.replaceAll("_", " ")}</th>
+                    <th key={col}>{columnLabel(col)}</th>
                   ))}
                 </tr>
               </thead>
@@ -239,7 +265,10 @@ export function PoMasterView() {
                       onClick={() => { if (poId) router.push(poHref(poId)); }}
                     >
                       {columns.map((col) => (
-                        <td key={col} className={typeof row[col] === "number" ? "is-num" : undefined}>
+                        <td
+                          key={col}
+                          className={[typeof row[col] === "number" ? "is-num" : "", ONE_LINE.has(col) ? "oj-nowrap" : ""].filter(Boolean).join(" ") || undefined}
+                        >
                           {col === "order_no" && poId ? (
                             <Link href={poHref(poId)} className="e3-name" onClick={(e) => e.stopPropagation()}>
                               {everydayPo(row)}
@@ -248,6 +277,8 @@ export function PoMasterView() {
                             <Link href={poHref(poId)} className="text-[var(--muted)]" onClick={(e) => e.stopPropagation()}>
                               {poId}
                             </Link>
+                          ) : col === "next_step" ? (
+                            <NextStepCell row={row} />
                           ) : col === "status" ? (
                             <Badge tone={statusTone(String(row.status || ""))}>{cellText(row.status)}</Badge>
                           ) : col === "fraud_risk" && row.fraud_risk === "Y" ? (

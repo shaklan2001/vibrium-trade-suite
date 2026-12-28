@@ -1,0 +1,100 @@
+/* Order journey (/orders, /po-master/[id], master-data party pages).
+   The next-step card is the one highlighted block on an order: white, a thin
+   brand strip on the left, ink text. Red only when the step is late. */
+
+.oj-red { color: var(--critical); }
+.oj-ok { color: var(--ok); }
+.oj-muted { color: var(--muted); }
+.oj-link { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+.oj-link svg { width: 0.85rem; height: 0.85rem; transition: transform 0.15s; }
+.oj-link[aria-expanded="true"] svg { transform: rotate(180deg); }
+.oj-link:hover { text-decoration: underline; }
+.oj-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* Next step */
+.oj-next { position: relative; margin-bottom: 0.9rem; padding: 0.95rem 1.1rem 1rem 1.35rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--bg-raised); overflow: hidden; }
+.oj-next::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: linear-gradient(to bottom, #2c70f6, #00ccc5); }
+.oj-next.is-late::before { background: var(--critical); }
+.oj-next.is-closed::before { background: var(--ok); }
+.oj-next-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.oj-tag { font-size: 0.75rem; font-weight: 700; color: var(--accent); }
+.oj-next.is-late .oj-tag { color: var(--critical); }
+.oj-next.is-closed .oj-tag { color: var(--ok); }
+.oj-prog { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
+.oj-prog i { display: block; width: 5.5rem; height: 4px; border-radius: 2px; background: var(--muted-bg); overflow: hidden; }
+.oj-prog u { display: block; height: 100%; background: var(--accent); }
+.oj-next h3 { margin: 0.35rem 0 0.6rem; font-size: 1.05rem; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); }
+.oj-now { margin: 0; font-size: 0.85rem; color: var(--muted); }
+.oj-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem 1rem; margin: 0 0 0.7rem; }
+.oj-facts dt { font-size: 0.72rem; color: var(--muted); }
+.oj-facts dd { margin: 0.1rem 0 0; font-size: 0.85rem; font-weight: 600; color: var(--ink); }
+.oj-issues { display: flex; align-items: flex-start; gap: 0.45rem; margin: 0 0 0.6rem; padding: 0.5rem 0.65rem; border-radius: 0.45rem; background: var(--critical-bg); color: var(--critical); font-size: 0.8rem; }
+.oj-issues svg { flex: none; width: 1rem; height: 1rem; margin-top: 0.05rem; }
+.oj-todo { margin: 0; padding: 0 0 0 1.1rem; list-style: decimal; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--ink); }
+.oj-todo li::marker { color: var(--muted); font-size: 0.78rem; }
+.oj-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.85rem; }
+
+/* Journey list */
+.oj-list { border: 1px solid var(--line); border-radius: 0.6rem; background: var(--bg-raised); }
+.oj-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; padding: 0.7rem 0.95rem; border-bottom: 1px solid var(--line); font-size: 0.88rem; color: var(--ink); }
+.oj-note { margin: 0; padding: 0.55rem 0.95rem; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.oj-list ol { margin: 0; padding: 0; list-style: none; }
+.oj-list li + li { border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.oj-row { display: grid; grid-template-columns: 1.4rem minmax(9rem, 1.2fr) minmax(7rem, 1fr) minmax(9rem, 1.2fr); align-items: center; gap: 0.75rem; width: 100%; min-height: 2.6rem; padding: 0.35rem 0.95rem; border: 0; background: none; color: var(--ink); font: inherit; font-size: 0.84rem; text-align: left; }
+button.oj-row { cursor: pointer; transition: background-color 0.15s; }
+button.oj-row:hover { background: var(--muted-bg); }
+button.oj-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.oj-dot { display: inline-grid; place-items: center; width: 1.15rem; height: 1.15rem; border: 1.5px solid var(--line); border-radius: 50%; font-size: 0.7rem; font-weight: 800; color: var(--bg-raised); }
+.oj-dot svg { width: 0.7rem; height: 0.7rem; stroke-width: 3; }
+.k-done .oj-dot { border-color: var(--ok); background: var(--ok); }
+.k-missing .oj-dot { border-color: var(--critical); background: var(--critical); }
+.k-now .oj-dot { border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--bg-raised); background: var(--accent); }
+.k-skip .oj-dot { border-style: dashed; color: var(--muted); }
+.oj-name { font-weight: 600; }
+.oj-name small { font-weight: 400; color: var(--muted); }
+.k-now .oj-name { color: var(--accent); }
+.k-skip .oj-name, .k-later .oj-name { font-weight: 500; }
+.k-skip { color: var(--muted); }
+.oj-state { font-size: 0.78rem; color: var(--muted); }
+.k-now .oj-state { color: var(--accent); font-weight: 600; }
+.k-missing .oj-state { color: var(--critical); }
+.oj-date { font-size: 0.78rem; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.k-now .oj-date { color: var(--ink); font-weight: 600; }
+.k-now .oj-date.oj-red { color: var(--critical); }
+
+/* How dates are worked out */
+.oj-help { min-width: 0; }
+.oj-help-body { flex-basis: 100%; margin-top: 0.5rem; font-size: 0.8rem; font-weight: 400; color: var(--ink); }
+.oj-list-head:has(.oj-help-body) .oj-help { flex-basis: 100%; }
+.oj-help-body p { margin: 0 0 0.5rem; line-height: 1.5; }
+.oj-help-body table { width: 100%; margin-bottom: 0.5rem; border-collapse: collapse; }
+.oj-help-body th, .oj-help-body td { padding: 0.3rem 0.5rem 0.3rem 0; border-top: 1px solid var(--line); text-align: left; font-weight: 400; vertical-align: top; }
+/* Reset the suite's table-header look (caps, tint) inside this small explainer table. */
+.oj-help-body th { background: none; color: var(--ink); font-size: inherit; font-weight: 600; letter-spacing: 0; text-transform: none; white-space: nowrap; }
+.oj-help-body td:nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* PO book on a buyer or factory page */
+.oj-book-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; padding: 0.75rem 1rem; }
+.oj-book-kpis div { padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 0.5rem; }
+.oj-book-kpis span { display: block; font-size: 0.72rem; color: var(--muted); }
+.oj-book-kpis b { font-size: 1.05rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.oj-book-kpis .oj-red b { color: var(--critical); }
+.oj-next-cell { display: flex; flex-direction: column; gap: 0.1rem; min-width: 12rem; }
+.oj-next-cell small { color: var(--muted); }
+.oj-next-cell small.oj-red { color: var(--critical); font-weight: 600; }
+
+@media (max-width: 720px) {
+  .oj-facts { grid-template-columns: 1fr 1fr; }
+  .oj-row { grid-template-columns: 1.4rem minmax(0, 1fr) auto; }
+  .oj-row .oj-state { display: none; }
+  .oj-book-kpis { grid-template-columns: 1fr 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oj-link svg, button.oj-row { transition: none; }
+}
+
+/* PO Master list: the table scrolls inside its box so the column header stays visible. */
+.e3-table-wrap.oj-scroll { max-height: calc(100vh - var(--topbar-height) - 5rem); overflow: auto; }
+.e3-table-wrap.oj-scroll .e3-table th { z-index: 1; }
+/* IDs, statuses and badges stay on one line instead of breaking at the hyphen. */
+.e3-table td.oj-nowrap, .e3-table td .badge { white-space: nowrap; }

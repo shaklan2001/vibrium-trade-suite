@@ -7,6 +7,9 @@ import { PageHeader } from "@/components/layout/app-shell";
 import { Badge, Card } from "@/components/ui/primitives";
 import { ListSkeleton } from "@/components/ui/loading-block";
 import type { MasterDataRow } from "@/lib/trade/masterDataTypes";
+import type { PoMasterRow } from "@/lib/trade/poMasterTypes";
+import { journeyDay } from "@/lib/trade/orderJourney";
+import { poJourney } from "@/lib/trade/poJourney";
 
 interface CapBlock {
   rows: MasterDataRow[];
@@ -177,7 +180,7 @@ export function MasterDataPartyDetail({ partyId }: { partyId: string }) {
           <PageHeader
             title={cellText(party.legal_name)}
             description={`${partyId} · ${cellText(party.party_type)} · ${cellText(roleId)} · ${cellText(party.country)}`}
-            actions={bankFlag ? <Badge tone={statusTone(String(bankFlag))}>{cellText(bankFlag)}</Badge> : null}
+            actions={flagged(bankFlag) ? <Badge tone={statusTone(String(bankFlag))}>{cellText(bankFlag)}</Badge> : null}
           />
           <Card>
             <div className="grid gap-3 p-4 sm:grid-cols-3">
@@ -186,12 +189,146 @@ export function MasterDataPartyDetail({ partyId }: { partyId: string }) {
               <p className="text-sm">Tax {cellText(party.tax_ids)} · Bank last 4 {cellText(bankLast4)}</p>
               <p className="text-sm sm:col-span-3">Address {cellText(party.city_address)}</p>
             </div>
+            <PoBookBlock
+              filter={
+                detail?.buyer?.buyer_id
+                  ? { param: "buyer", id: String(detail.buyer.buyer_id) }
+                  : detail?.vendor?.vendor_id
+                    ? { param: "vendor", id: String(detail.vendor.vendor_id) }
+                    : detail?.trader?.trader_id
+                      ? { param: "trader", id: String(detail.trader.trader_id) }
+                      : null
+              }
+            />
             <DetailBlock title="Codes" block={detail?.crosswalk} empty="No catalogue codes linked to this party." cols={["sku_id", "code_type", "party_item_code", "party_description_as_written"]} />
             <DetailBlock title="Vendor products" block={detail?.vendorMap} empty="No vendor product map for this party." cols={["sku_id", "vendor_item_code", "last_price", "currency", "last_order_date"]} />
             <DetailBlock title="Buyer products" block={detail?.buyerMap} empty="No buyer product map for this party." cols={["sku_id", "buyer_item_code", "upc", "last_price", "currency"]} />
             <DetailBlock title="Price history" block={detail?.prices} empty="No priced rows for this party." cols={["sku_id", "price_kind", "doc_no", "date", "unit_price", "currency"]} />
             <DetailBlock title="Review" block={detail?.review} empty="No review items name this party." cols={["review_id", "record_type", "reason", "confidence"]} />
           </Card>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** The workbook's bank-change flag (e.g. FRAUD-RISK); "no" means nothing to flag, so no badge. */
+function flagged(flag: MasterDataRow[string] | undefined): boolean {
+  const v = String(flag ?? "").trim().toLowerCase();
+  return Boolean(v) && !["no", "n", "false", "0", "-", "—"].includes(v);
+}
+
+interface PoBookPayload {
+  total: number;
+  rows: PoMasterRow[];
+  summary?: { orders: number; open: number; late: number; undated: number };
+}
+
+/**
+ * This buyer's, factory's or trader's orders on the PO book: how many are open, how many
+ * run late, and each order's next step. Open orders first, the latest at the top.
+ */
+function PoBookBlock({ filter }: { filter: { param: "buyer" | "vendor" | "trader"; id: string } | null }) {
+  const [book, setBook] = useState<PoBookPayload | null>(null);
+  const [error, setError] = useState("");
+  const param = filter?.param;
+  const id = filter?.id;
+
+  useEffect(() => {
+    if (!param || !id) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ sheet: "headers", pageSize: "100", [param]: id });
+    fetch(`/api/po-master?${params}`, { cache: "no-store" })
+      .then(async (res) => {
+        const body = await res.json();
+        if (!res.ok) throw new Error(body?.error || "Could not load this party's orders.");
+        if (!cancelled) setBook(body as PoBookPayload);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load this party's orders.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [param, id]);
+
+  if (!param) return null;
+  const s = book?.summary;
+  const rows = book?.rows || [];
+  return (
+    <div className="border-t border-[var(--line)] py-3">
+      <h3 className="mb-1 px-4 text-sm font-semibold text-[var(--ink)]">
+        Orders on the PO book
+        {book && book.total > rows.length ? ` · showing ${rows.length} of ${book.total}` : ""}
+      </h3>
+      {error ? <p className="px-4 text-sm text-[var(--critical)]">{error}</p> : null}
+      {!book && !error ? <p className="px-4 text-sm text-[var(--muted)]">Loading orders…</p> : null}
+      {book && !rows.length ? <p className="px-4 text-sm text-[var(--muted)]">No orders on the PO book name this party.</p> : null}
+      {s && rows.length ? (
+        <>
+          <div className="oj-book-kpis">
+            <div>
+              <span>Orders</span>
+              <b>{s.orders.toLocaleString()}</b>
+            </div>
+            <div>
+              <span>Open</span>
+              <b>{s.open.toLocaleString()}</b>
+            </div>
+            <div className={s.late ? "oj-red" : undefined}>
+              <span>Running late</span>
+              <b>{s.late.toLocaleString()}</b>
+            </div>
+            <div>
+              <span>Open, no PO date</span>
+              <b>{s.undated.toLocaleString()}</b>
+            </div>
+          </div>
+          <div className="mx-4 e3-table-wrap oj-scroll">
+            <table className="e3-table">
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>PO date</th>
+                  <th>Status</th>
+                  <th>Next step</th>
+                  <th>Who does it</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const poId = String(row.po_id || "");
+                  const j = poJourney(row);
+                  const c = j.current;
+                  return (
+                    <tr key={poId}>
+                      <td className="whitespace-nowrap">
+                        <Link href={`/po-master/${encodeURIComponent(poId)}`} className="e3-name">
+                          {String(row.buyer_po_no || row.trader_po_no || poId)}
+                        </Link>
+                      </td>
+                      <td className="whitespace-nowrap">{row.po_date ? journeyDay(String(row.po_date)) : "—"}</td>
+                      <td className="whitespace-nowrap">{cellText(row.status)}</td>
+                      <td>
+                        {c ? (
+                          <span className="oj-next-cell">
+                            <span>{c.def.now}</span>
+                            <small className={c.lateDays ? "oj-red" : undefined}>
+                              {c.def.label}
+                              {c.expected ? (c.lateDays ? ` · late ${c.lateDays} d` : ` · due ${journeyDay(c.expected)}`) : ""}
+                            </small>
+                          </span>
+                        ) : (
+                          <span className="text-[var(--muted)]">Closed</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap">{c ? c.def.owner : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </>
       ) : null}
     </div>

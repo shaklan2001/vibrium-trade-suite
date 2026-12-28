@@ -50,6 +50,8 @@ import {
   type OrderMargin,
 } from "@/lib/trade/orderFishbone";
 import type { Deal } from "@/types/trade";
+import { NextStepCard, JourneyList } from "@/components/ops/order-journey";
+import { buildJourney, looksLikeFood, stepOfFishbone, type Journey } from "@/lib/trade/orderJourney";
 
 const PAGE_SIZE = 20;
 type Tab = "timeline" | "items" | "value" | "margin";
@@ -353,9 +355,44 @@ function PoRow({ o, open, onToggle }: { o: OrderFish; open: boolean; onToggle: (
   );
 }
 
+/** The order's 13-step journey: where it is, what is next, and when each step is expected. */
+function journeyOf(o: OrderFish, lines: { description?: string }[]): Journey {
+  return buildJourney({
+    current: stepOfFishbone(o),
+    orderDate: o.orderDate,
+    // Once the order is past booking, its ship date is the day it sailed.
+    sailedOn: o.current >= 3 ? o.shipDate : null,
+    food: looksLikeFood(o.deal.title, o.supplier, ...lines.map((l) => l.description)),
+  });
+}
+
 function PoDetail({ o }: { o: OrderFish }) {
   const [tab, setTab] = useState<Tab>("timeline");
+  const [openBone, setOpenBone] = useState<number | null>(null);
+  // Who handles each stage: computed once, so the next-step card and the stage records agree.
+  const team = useTeam();
+  const mail = useTeamMail(stepKeyOf(o.deal));
+  const owners = useMemo(() => {
+    const key = stepKeyOf(o.deal);
+    return o.bones.map((b) => {
+      // The stage runs from its start to the next stage's start (the last one, to now).
+      const from = b.start ? Date.parse(b.start) : NaN;
+      const nextStart = o.bones.slice(b.index + 1).find((x) => x.start && Date.parse(x.start) >= from)?.start;
+      const to = nextStart ? Date.parse(nextStart) : Date.now() + 86_400_000;
+      const history = Number.isFinite(from) && b.state !== "future" ? { mail, from: from - 86_400_000, to } : undefined;
+      return stepOwner(b, team.people, team.ownerOf.get(key) || null, history);
+    });
+  }, [o, team, mail]);
   const lines = (o.deal.po?.lines?.length ? o.deal.po.lines : o.deal.pi?.lines) || [];
+  // The order object changes only when its deal does, so it is the one dependency.
+  const journey = useMemo(() => journeyOf(o, (o.deal.po?.lines?.length ? o.deal.po.lines : o.deal.pi?.lines) || []), [o]);
+  const person = journey.current ? owners[journey.current.def.bone]?.name || null : null;
+  const showStep = (bone: number) => {
+    setTab("timeline");
+    setOpenBone(bone);
+    // After the tab renders, bring that stage's record into view.
+    setTimeout(() => document.getElementById(`fb-rec-${o.deal.id}-${bone}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+  };
   const qty = lines.reduce((t, l) => t + (l.qty || 0), 0);
   const m = o.margin;
   const low = lowMargin(o);
@@ -392,6 +429,24 @@ function PoDetail({ o }: { o: OrderFish }) {
         </div>
       </div>
 
+      <NextStepCard
+        journey={journey}
+        person={person}
+        issues={o.exceptions}
+        actions={
+          <>
+            {journey.current ? (
+              <button type="button" className="fb-step-btn" onClick={() => showStep(journey.current!.def.bone)}>
+                <Check aria-hidden /> Record this step
+              </button>
+            ) : null}
+            <AskCopilot o={o} text={`On ${o.label}, ${journey.current ? journey.current.def.label.toLowerCase() : "closing the order"}: `} className="fb-ask-link">
+              Ask Copilot about it
+            </AskCopilot>
+          </>
+        }
+      />
+
       <div className="fb-props" role="tablist" aria-label={`${o.label} properties`}>
         <button type="button" role="tab" className="fb-prop" aria-selected={tab === "timeline"} onClick={() => setTab("timeline")}>
           <span className="k">Timeline</span>
@@ -420,7 +475,7 @@ function PoDetail({ o }: { o: OrderFish }) {
       </div>
 
       <div className="fb-tabpanel" role="tabpanel">
-        {tab === "timeline" ? <Timeline o={o} /> : null}
+        {tab === "timeline" ? <Timeline o={o} journey={journey} openBone={openBone} setOpenBone={setOpenBone} onPickStep={showStep} owners={owners} /> : null}
         {tab === "items" ? <Items o={o} /> : null}
         {tab === "value" ? <Value o={o} /> : null}
         {tab === "margin" ? <Margin o={o} /> : null}
@@ -505,21 +560,21 @@ function poHref(o: OrderFish): string {
   return poMail?.mailHref || shortDealHref(o.deal);
 }
 
-function Timeline({ o }: { o: OrderFish }) {
-  const [openBone, setOpenBone] = useState<number | null>(null);
-  const team = useTeam();
-  const mail = useTeamMail(stepKeyOf(o.deal));
-  const owners = useMemo(() => {
-    const key = stepKeyOf(o.deal);
-    return o.bones.map((b) => {
-      // The stage runs from its start to the next stage's start (the last one, to now).
-      const from = b.start ? Date.parse(b.start) : NaN;
-      const nextStart = o.bones.slice(b.index + 1).find((x) => x.start && Date.parse(x.start) >= from)?.start;
-      const to = nextStart ? Date.parse(nextStart) : Date.now() + 86_400_000;
-      const history = Number.isFinite(from) && b.state !== "future" ? { mail, from: from - 86_400_000, to } : undefined;
-      return stepOwner(b, team.people, team.ownerOf.get(key) || null, history);
-    });
-  }, [o, team, mail]);
+function Timeline({
+  o,
+  journey,
+  openBone,
+  setOpenBone,
+  onPickStep,
+  owners,
+}: {
+  o: OrderFish;
+  journey: Journey;
+  openBone: number | null;
+  setOpenBone: (fn: (x: number | null) => number | null) => void;
+  onPickStep: (bone: number) => void;
+  owners: (StepOwner | null)[];
+}) {
   const rules = useMemo(() => o.bones.map((b) => rulesFor(o, b)), [o]);
   const late = o.lateDays > 0;
   const closed = o.current >= BONES.length;
@@ -546,6 +601,8 @@ function Timeline({ o }: { o: OrderFish }) {
           </div>
         </div>
       </div>
+
+      <JourneyList journey={journey} onPick={(s) => onPickStep(s.def.bone)} />
 
       <div className="fb-recs" role="table" aria-label={`Stage records for ${o.label}`}>
         <div className="fb-rec fb-rec-head" role="row">
@@ -694,7 +751,7 @@ function StageRecord({
   const ended = b.state === "done" && b.start && b.days !== null ? new Date(Date.parse(b.start) + b.days * 86_400_000).toISOString() : null;
   const bad = b.evidence === "missing" || rules.some((r) => r.check.state === "breached") || b.flags.length > 0;
   return (
-    <div className={`fb-rec-wrap is-${b.state}${bad ? " is-bad" : ""}`}>
+    <div id={`fb-rec-${o.deal.id}-${b.index}`} className={`fb-rec-wrap is-${b.state}${bad ? " is-bad" : ""}`}>
       <div className="fb-rec" role="row">
         <span role="cell" className="fb-rec-step">
           <Link className="fb-rec-name" href={poHref(o)} title={`Open ${o.label}`}>

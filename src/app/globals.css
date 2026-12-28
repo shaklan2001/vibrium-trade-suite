@@ -7,6 +7,8 @@
 @import "../styles/people.css";
 @import "../styles/entity-360.css";
 @import "../styles/fishbone.css";
+@import "../styles/order-journey.css";
+@import "../styles/process-map.css";
 
 @theme inline {
   --font-sans: var(--font-jakarta), "Segoe UI", sans-serif;

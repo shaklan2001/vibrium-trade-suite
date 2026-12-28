@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 import { PageHeader } from "@/components/layout/app-shell";
 import { Badge, Card } from "@/components/ui/primitives";
 import { ListSkeleton } from "@/components/ui/loading-block";
 import { OpenableFileLink } from "@/components/ops/openable-file-link";
+import { JourneyList, NextStepCard } from "@/components/ops/order-journey";
+import { poJourney, poIssues, snsplOwnerName } from "@/lib/trade/poJourney";
 import type { PoMasterRow } from "@/lib/trade/poMasterTypes";
 
 interface DetailPayload {
@@ -79,6 +81,8 @@ export function PoMasterDetail({ poId }: { poId: string }) {
   }, [poId]);
 
   const header = detail?.header[0];
+  const journey = useMemo(() => (header ? poJourney(header, detail?.lines || []) : null), [header, detail?.lines]);
+  const issues = useMemo(() => (header ? poIssues(header, detail?.discrepancies || []) : []), [header, detail?.discrepancies]);
 
   return (
     <div>
@@ -101,6 +105,14 @@ export function PoMasterDetail({ poId }: { poId: string }) {
             description={`${String(header.po_id)} · ${cellText(header.po_no_as_written)} · ${cellText(header.business_line)} · ${cellText(header.principal)}`}
             actions={<Badge tone={statusTone(String(header.status || ""))}>{cellText(header.status)}</Badge>}
           />
+          {journey ? (
+            <div className="mb-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+              <div>
+                <NextStepCard journey={journey} person={snsplOwnerName(header.owner_at_snspl)} issues={issues} />
+              </div>
+              <JourneyList journey={journey} />
+            </div>
+          ) : null}
           <Card>
             <div className="grid gap-3 p-4 sm:grid-cols-3">
               <p className="text-sm">Buyer PO {cellText(header.buyer_po_no)} · Trader PO {cellText(header.trader_po_no)}</p>

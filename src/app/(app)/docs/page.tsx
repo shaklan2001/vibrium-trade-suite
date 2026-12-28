@@ -6,6 +6,8 @@ import { ProcessInsights } from "@/components/agents/process-insights";
 import { PageHeader } from "@/components/layout/app-shell";
 import { useWorkspaceProcess } from "@/components/layout/workspace-process";
 import { Badge, Card, CardHeader } from "@/components/ui/primitives";
+import { SnsplLifecycle, SnsplOpenQuestions, SnsplRequirements } from "@/components/ops/snspl-process-map";
+import { useHashTab } from "@/lib/useHashTab";
 import {
   FINANCE_LANES,
   FINANCE_PHASES,
@@ -164,15 +166,51 @@ function Swimlane({
   );
 }
 
+const OPS_TABS = ["lifecycle", "requirements", "questions", "flow"] as const;
+const OPS_TAB_LABEL: Record<(typeof OPS_TABS)[number], string> = {
+  lifecycle: "Order lifecycle",
+  requirements: "Requirements",
+  questions: "Open questions",
+  flow: "Sourcing flow",
+};
+
 function OpsProcessMap() {
+  const [tab, setTab] = useHashTab(OPS_TABS);
   return (
     <div>
       <PageHeader
         title="Sourcing process map"
-        description="How SNSPL moves a deal from enquiry through production, sailing, payment, and commission close."
+        description="How SNSPL moves an order from offer to cash in 8 stages. Pick a buyer to see only its steps; open a stage for who does what, the papers, the rules and what is still open."
         actions={<ProcessInsights />}
       />
 
+      <div className="deal-tabs mb-4" role="tablist" aria-label="Process map sections">
+        {OPS_TABS.map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={tab === id ? "deal-tab is-active" : "deal-tab"}
+            onClick={() => setTab(id)}
+          >
+            {OPS_TAB_LABEL[id]}
+          </button>
+        ))}
+      </div>
+
+      {tab === "lifecycle" ? <SnsplLifecycle /> : null}
+      {tab === "requirements" ? <SnsplRequirements /> : null}
+      {tab === "questions" ? <SnsplOpenQuestions /> : null}
+      {tab === "flow" ? <SourcingFlow /> : null}
+    </div>
+  );
+}
+
+/** The earlier deal-level map: phases, swimlanes and the commercial pattern. */
+function SourcingFlow() {
+  return (
+    <div>
       <Card className="mb-6 overflow-hidden">
         <CardHeader
           title="End-to-end flow"
